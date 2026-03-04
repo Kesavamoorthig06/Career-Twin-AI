@@ -1,0 +1,646 @@
+if (assetPlayer?.interstitial === interstitial) {
+              time +=
+                assetPlayer.assetItem.startOffset +
+                assetPlayer[assetPlayerField];
+            }
+          }
+        } else {
+          const value =
+            controllerField === 'bufferedPos'
+              ? getBufferedEnd()
+              : c[controllerField];
+          time += value - item.start;
+        }
+        return time;
+      }
+      return 0;
+    };
+    const findMappedTime = (
+      primaryTime: number,
+      timelineType: TimelineType,
+    ): number => {
+      if (
+        primaryTime !== 0 &&
+        timelineType !== 'primary' &&
+        c.schedule?.length
+      ) {
+        const index = c.schedule.findItemIndexAtTime(primaryTime);
+        const item = c.schedule.items?.[index];
+        if (item) {
+          const diff = item[timelineType].start - item.start;
+          return primaryTime + diff;
+        }
+      }
+      return primaryTime;
+    };
+    const getBufferedEnd = (): number => {
+      const value = c.bufferedPos;
+      if (value === Number.MAX_VALUE) {
+        return getMappedDuration('primary');
+      }
+      return Math.max(value, 0);
+    };
+    const getMappedDuration = (timelineType: TimelineType): number => {
+      if (c.primaryDetails?.live) {
+        // return end of last event item or playlist
+        return c.primaryDetails.edge;
+      }
+      return c.schedule?.durations[timelineType] || 0;
+    };
+    const seekTo = (time: number, timelineType: TimelineType) => {
+      const item = c.effectivePlayingItem;
+      if (item?.event?.restrictions.skip || !c.schedule) {
+        return;
+      }
+      c.log(`seek to ${time} "${timelineType}"`);
+      const playingItem = c.effectivePlayingItem;
+      const targetIndex = c.schedule.findItemIndexAtTime(time, timelineType);
+      const targetItem = c.schedule.items?.[targetIndex];
+      const bufferingPlayer = c.getBufferingPlayer();
+      const bufferingInterstitial = bufferingPlayer?.interstitial;
+      const appendInPlace = bufferingInterstitial?.appendInPlace;
+      const seekInItem = playingItem && c.itemsMatch(playingItem, targetItem);
+      if (playingItem && (appendInPlace || seekInItem)) {
+        // seek in asset player or primary media (appendInPlace)
+        const assetPlayer = getAssetPlayer(c.playingAsset);
+        const media = assetPlayer?.media || c.primaryMedia;
+        if (media) {
+          const currentTime =
+            timelineType === 'primary'
+              ? media.currentTime
+              : getMappedTime(
+                  playingItem,
+                  timelineType,
+                  c.playingAsset,
+                  'timelinePos',
+                  'currentTime',
+                );
+
+          const diff = time - currentTime;
+          const seekToTime =
+            (appendInPlace ? currentTime : media.currentTime) + diff;
+          if (
+            seekToTime >= 0 &&
+            (!assetPlayer ||
+              appendInPlace ||
+              seekToTime <= assetPlayer.duration)
+          ) {
+            media.currentTime = seekToTime;
+            return;
+          }
+        }
+      }
+      // seek out of item or asset
+      if (targetItem) {
+        let seekToTime = time;
+        if (timelineType !== 'primary') {
+          const primarySegmentStart = targetItem[timelineType].start;
+          const diff = time - primarySegmentStart;
+          seekToTime = targetItem.start + diff;
+        }
+        const targetIsPrimary = !c.isInterstitial(targetItem);
+        if (
+          (!c.isInterstitial(playingItem) || playingItem.event.appendInPlace) &&
+          (targetIsPrimary || targetItem.event.appendInPlace)
+        ) {
+          const media =
+            c.media || (appendInPlace ? bufferingPlayer?.media : null);
+          if (media) {
+            media.currentTime = seekToTime;
+          }
+        } else if (playingItem) {
+          // check if an Interstitial between the current item and target item has an X-RESTRICT JUMP restriction
+          const playingIndex = c.findItemIndex(playingItem);
+          if (targetIndex > playingIndex) {
+            const jumpIndex = c.schedule.findJumpRestrictedIndex(
+              playingIndex + 1,
+              targetIndex,
+            );
+            if (jumpIndex > playingIndex) {
+              c.setSchedulePosition(jumpIndex);
+              return;
+            }
+          }
+
+          let assetIndex = 0;
+          if (targetIsPrimary) {
+            c.timelinePos = seekToTime;
+            c.checkBuffer();
+          } else {
+            const assetList = targetItem.event.assetList;
+            const eventTime =
+              time - (targetItem[timelineType] || targetItem).start;
+            for (let i = assetList.length; i--; ) {
+              const asset = assetList[i];
+              if (
+                asset.duration &&
+                eventTime >= asset.startOffset &&
+                eventTime < asset.startOffset + asset.duration
+              ) {
+                assetIndex = i;
+                break;
+              }
+            }
+          }
+          c.setSchedulePosition(targetIndex, assetIndex);
+        }
+      }
+    };
+    const getActiveInterstitial = () => {
+      const playingItem = c.effectivePlayingItem;
+      if (c.isInterstitial(playingItem)) {
+        return playingItem;
+      }
+      const bufferingItem = effectiveBufferingItem();
+      if (c.isInterstitial(bufferingItem)) {
+        return bufferingItem;
+      }
+      return null;
+    };
+    const interstitialPlayer: InterstitialPlayer = {
+      get bufferedEnd() {
+        const interstitialItem = effectiveBufferingItem();
+        const bufferingItem = c.bufferingItem;
+        if (bufferingItem && bufferingItem === interstitialItem) {
+          return (
+            getMappedTime(
+              bufferingItem,
+              'playout',
+              c.bufferingAsset,
+              'bufferedPos',
+              'bufferedEnd',
+            ) - bufferingItem.playout.start ||
+            c.bufferingAsset?.startOffset ||
+            0
+          );
+        }
+        return 0;
+      },
+      get currentTime() {
+        const interstitialItem = getActiveInterstitial();
+        const playingItem = c.effectivePlayingItem;
+        if (playingItem && playingItem === interstitialItem) {
+          return (
+            getMappedTime(
+              playingItem,
+              'playout',
+              c.effectivePlayingAsset,
+              'timelinePos',
+              'currentTime',
+            ) - playingItem.playout.start
+          );
+        }
+        return 0;
+      },
+      set currentTime(time: number) {
+        const interstitialItem = getActiveInterstitial();
+        const playingItem = c.effectivePlayingItem;
+        if (playingItem && playingItem === interstitialItem) {
+          seekTo(time + playingItem.playout.start, 'playout');
+        }
+      },
+      get duration() {
+        const interstitialItem = getActiveInterstitial();
+        if (interstitialItem) {
+          return interstitialItem.playout.end - interstitialItem.playout.start;
+        }
+        return 0;
+      },
+      get assetPlayers() {
+        const assetList = getActiveInterstitial()?.event.assetList;
+        if (assetList) {
+          return assetList.map((asset) => c.getAssetPlayer(asset.identifier));
+        }
+        return [];
+      },
+      get playingIndex() {
+        const interstitial = getActiveInterstitial()?.event;
+        if (interstitial && c.effectivePlayingAsset) {
+          return interstitial.findAssetIndex(c.effectivePlayingAsset);
+        }
+        return -1;
+      },
+      get scheduleItem() {
+        return getActiveInterstitial();
+      },
+    };
+    return (this.manager = {
+      get events() {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        return c.schedule?.events?.slice(0) || [];
+      },
+      get schedule() {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        return c.schedule?.items?.slice(0) || [];
+      },
+      get interstitialPlayer() {
+        if (getActiveInterstitial()) {
+          return interstitialPlayer;
+        }
+        return null;
+      },
+      get playerQueue() {
+        return c.playerQueue.slice(0);
+      },
+      get bufferingAsset() {
+        return c.bufferingAsset;
+      },
+      get bufferingItem() {
+        return effectiveBufferingItem();
+      },
+      get bufferingIndex() {
+        const item = effectiveBufferingItem();
+        return c.findItemIndex(item);
+      },
+      get playingAsset() {
+        return c.effectivePlayingAsset;
+      },
+      get playingItem() {
+        return c.effectivePlayingItem;
+      },
+      get playingIndex() {
+        const item = c.effectivePlayingItem;
+        return c.findItemIndex(item);
+      },
+      primary: {
+        get bufferedEnd() {
+          return getBufferedEnd();
+        },
+        get currentTime() {
+          const timelinePos = c.timelinePos;
+          return timelinePos > 0 ? timelinePos : 0;
+        },
+        set currentTime(time: number) {
+          seekTo(time, 'primary');
+        },
+        get duration() {
+          return getMappedDuration('primary');
+        },
+        get seekableStart() {
+          return c.primaryDetails?.fragmentStart || 0;
+        },
+      },
+      integrated: {
+        get bufferedEnd() {
+          return getMappedTime(
+            effectiveBufferingItem(),
+            'integrated',
+            c.bufferingAsset,
+            'bufferedPos',
+            'bufferedEnd',
+          );
+        },
+        get currentTime() {
+          return getMappedTime(
+            c.effectivePlayingItem,
+            'integrated',
+            c.effectivePlayingAsset,
+            'timelinePos',
+            'currentTime',
+          );
+        },
+        set currentTime(time: number) {
+          seekTo(time, 'integrated');
+        },
+        get duration() {
+          return getMappedDuration('integrated');
+        },
+        get seekableStart() {
+          return findMappedTime(
+            c.primaryDetails?.fragmentStart || 0,
+            'integrated',
+          );
+        },
+      },
+      skip: () => {
+        const item = c.effectivePlayingItem;
+        const event = item?.event;
+        if (event && !event.restrictions.skip) {
+          const index = c.findItemIndex(item);
+          if (event.appendInPlace) {
+            const time = item.playout.start + item.event.duration;
+            seekTo(time + 0.001, 'playout');
+          } else {
+            c.advanceAfterAssetEnded(event, index, Infinity);
+          }
+        }
+      },
+    });
+  }
+
+  // Schedule getters
+  private get effectivePlayingItem(): InterstitialScheduleItem | null {
+    return this.waitingItem || this.playingItem || this.endedItem;
+  }
+
+  private get effectivePlayingAsset(): InterstitialAssetItem | null {
+    return this.playingAsset || this.endedAsset;
+  }
+
+  private get playingLastItem(): boolean {
+    const playingItem = this.playingItem;
+    const items = this.schedule?.items;
+    if (!this.playbackStarted || !playingItem || !items) {
+      return false;
+    }
+
+    return this.findItemIndex(playingItem) === items.length - 1;
+  }
+
+  private get playbackStarted(): boolean {
+    return this.effectivePlayingItem !== null;
+  }
+
+  // Media getters and event callbacks
+  private get currentTime(): number | undefined {
+    if (this.mediaSelection === null) {
+      // Do not advance before schedule is known
+      return undefined;
+    }
+    // Ignore currentTime when detached for Interstitial playback with source reset
+    const queuedForPlayback = this.waitingItem || this.playingItem;
+    if (
+      this.isInterstitial(queuedForPlayback) &&
+      !queuedForPlayback.event.appendInPlace
+    ) {
+      return undefined;
+    }
+    let media = this.media;
+    if (!media && this.bufferingItem?.event?.appendInPlace) {
+      // Observe detached media currentTime when appending in place
+      media = this.primaryMedia;
+    }
+    const currentTime = media?.currentTime;
+    if (currentTime === undefined || !Number.isFinite(currentTime)) {
+      return undefined;
+    }
+    return currentTime;
+  }
+
+  private get primaryMedia(): HTMLMediaElement | null {
+    return this.media || this.detachedData?.media || null;
+  }
+
+  private isInterstitial(
+    item: InterstitialScheduleItem | null | undefined,
+  ): item is InterstitialScheduleEventItem {
+    return !!item?.event;
+  }
+
+  private retreiveMediaSource(
+    assetId: InterstitialAssetId,
+    toSegment: InterstitialScheduleItem | null,
+  ) {
+    const player = this.getAssetPlayer(assetId);
+    if (player) {
+      this.transferMediaFromPlayer(player, toSegment);
+    }
+  }
+
+  private transferMediaFromPlayer(
+    player: HlsAssetPlayer,
+    toSegment: InterstitialScheduleItem | null | undefined,
+  ) {
+    const appendInPlace = player.interstitial.appendInPlace;
+    const playerMedia = player.media;
+    if (appendInPlace && playerMedia === this.primaryMedia) {
+      this.bufferingAsset = null;
+      if (
+        !toSegment ||
+        (this.isInterstitial(toSegment) && !toSegment.event.appendInPlace)
+      ) {
+        // MediaSource cannot be transfered back to an Interstitial that requires a source reset
+        // no-op when toSegment is undefined
+        if (toSegment && playerMedia) {
+          this.detachedData = { media: playerMedia };
+          return;
+        }
+      }
+      const attachMediaSourceData = player.transferMedia();
+      this.log(
+        `transfer MediaSource from ${player} ${stringify(attachMediaSourceData)}`,
+      );
+      this.detachedData = attachMediaSourceData;
+    } else if (toSegment && playerMedia) {
+      this.shouldPlay ||= !playerMedia.paused;
+    }
+  }
+
+  private transferMediaTo(
+    player: Hls | HlsAssetPlayer,
+    media: HTMLMediaElement,
+  ) {
+    if (player.media === media) {
+      return;
+    }
+    let attachMediaSourceData: MediaAttachingData | null = null;
+    const primaryPlayer = this.hls;
+    const isAssetPlayer = player !== primaryPlayer;
+    const appendInPlace =
+      isAssetPlayer && (player as HlsAssetPlayer).interstitial.appendInPlace;
+    const detachedMediaSource = this.detachedData?.mediaSource;
+
+    let logFromSource: string;
+    if (primaryPlayer.media) {
+      if (appendInPlace) {
+        attachMediaSourceData = primaryPlayer.transferMedia();
+        this.detachedData = attachMediaSourceData;
+      }
+      logFromSource = `Primary`;
+    } else if (detachedMediaSource) {
+      const bufferingPlayer = this.getBufferingPlayer();
+      if (bufferingPlayer) {
+        attachMediaSourceData = bufferingPlayer.transferMedia();
+        logFromSource = `${bufferingPlayer}`;
+      } else {
+        logFromSource = `detached MediaSource`;
+      }
+    } else {
+      logFromSource = `detached media`;
+    }
+    if (!attachMediaSourceData) {
+      if (detachedMediaSource) {
+        attachMediaSourceData = this.detachedData;
+        this.log(
+          `using detachedData: MediaSource ${stringify(attachMediaSourceData)}`,
+        );
+      } else if (!this.detachedData || primaryPlayer.media === media) {
+        // Keep interstitial media transition consistent
+        const playerQueue = this.playerQueue;
+        if (playerQueue.length > 1) {
+          playerQueue.forEach((queuedPlayer) => {
+            if (
+              isAssetPlayer &&
+              queuedPlayer.interstitial.appendInPlace !== appendInPlace
+            ) {
+              const interstitial = queuedPlayer.interstitial;
+              this.clearInterstitial(queuedPlayer.interstitial, null);
+              interstitial.appendInPlace = false; // setter may be a no-op;
+              // `appendInPlace` getter may still return `true` after insterstitial streaming has begun in that mode.
+              if (interstitial.appendInPlace as boolean) {
+                this.warn(
+                  `Could not change append strategy for queued assets ${interstitial}`,
+                );
+              }
+            }
+          });
+        }
+        this.hls.detachMedia();
+        this.detachedData = { media };
+      }
+    }
+    const transferring =
+      attachMediaSourceData &&
+      'mediaSource' in attachMediaSourceData &&
+      attachMediaSourceData.mediaSource?.readyState !== 'closed';
+    const dataToAttach =
+      transferring && attachMediaSourceData ? attachMediaSourceData : media;
+    this.log(
+      `${transferring ? 'transfering MediaSource' : 'attaching media'} to ${
+        isAssetPlayer ? player : 'Primary'
+      } from ${logFromSource} (media.currentTime: ${media.currentTime})`,
+    );
+    const schedule = this.schedule;
+    if (dataToAttach === attachMediaSourceData && schedule) {
+      const isAssetAtEndOfSchedule =
+        isAssetPlayer &&
+        (player as HlsAssetPlayer).assetId === schedule.assetIdAtEnd;
+      // Prevent asset players from marking EoS on transferred MediaSource
+      dataToAttach.overrides = {
+        duration: schedule.duration,
+        endOfStream: !isAssetPlayer || isAssetAtEndOfSchedule,
+        cueRemoval: !isAssetPlayer,
+      };
+    }
+    player.attachMedia(dataToAttach);
+  }
+
+  private onPlay = () => {
+    this.shouldPlay = true;
+  };
+
+  private onPause = () => {
+    this.shouldPlay = false;
+  };
+
+  private onSeeking = () => {
+    const currentTime = this.currentTime;
+    if (currentTime === undefined || this.playbackDisabled || !this.schedule) {
+      return;
+    }
+    const diff = currentTime - this.timelinePos;
+    const roundingError = Math.abs(diff) < 1 / 705600000; // one flick
+    if (roundingError) {
+      return;
+    }
+    const backwardSeek = diff <= -0.01;
+    this.timelinePos = currentTime;
+    this.bufferedPos = currentTime;
+
+    // Check if seeking out of an item
+    const playingItem = this.playingItem;
+    if (!playingItem) {
+      this.checkBuffer();
+      return;
+    }
+    if (backwardSeek) {
+      const resetCount = this.schedule.resetErrorsInRange(
+        currentTime,
+        currentTime - diff,
+      );
+      if (resetCount) {
+        this.updateSchedule(true);
+      }
+    }
+    this.checkBuffer();
+    if (
+      (backwardSeek && currentTime < playingItem.start) ||
+      currentTime >= playingItem.end
+    ) {
+      const playingIndex = this.findItemIndex(playingItem);
+      let scheduleIndex = this.schedule.findItemIndexAtTime(currentTime);
+      if (scheduleIndex === -1) {
+        scheduleIndex = playingIndex + (backwardSeek ? -1 : 1);
+        this.log(
+          `seeked ${backwardSeek ? 'back ' : ''}to position not covered by schedule ${currentTime} (resolving from ${playingIndex} to ${scheduleIndex})`,
+        );
+      }
+      if (!this.isInterstitial(playingItem) && this.media?.paused) {
+        this.shouldPlay = false;
+      }
+      if (!backwardSeek) {
+        // check if an Interstitial between the current item and target item has an X-RESTRICT JUMP restriction
+        if (scheduleIndex > playingIndex) {
+          const jumpIndex = this.schedule.findJumpRestrictedIndex(
+            playingIndex + 1,
+            scheduleIndex,
+          );
+          if (jumpIndex > playingIndex) {
+            this.setSchedulePosition(jumpIndex);
+            return;
+          }
+        }
+      }
+      this.setSchedulePosition(scheduleIndex);
+      return;
+    }
+    // Check if seeking out of an asset (assumes same item following above check)
+    const playingAsset = this.playingAsset;
+    if (!playingAsset) {
+      // restart Interstitial at end
+      if (this.playingLastItem && this.isInterstitial(playingItem)) {
+        const restartAsset = playingItem.event.assetList[0];
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        if (restartAsset) {
+          this.endedItem = this.playingItem;
+          this.playingItem = null;
+          this.setScheduleToAssetAtTime(currentTime, restartAsset);
+        }
+      }
+      return;
+    }
+    const start = playingAsset.timelineStart;
+    const duration = playingAsset.duration || 0;
+    if (
+      (backwardSeek && currentTime < start) ||
+      currentTime >= start + duration
+    ) {
+      if (playingItem.event?.appendInPlace) {
+        // Return SourceBuffer(s) to primary player and flush
+        this.clearAssetPlayers(playingItem.event, playingItem);
+        this.flushFrontBuffer(currentTime);
+      }
+      this.setScheduleToAssetAtTime(currentTime, playingAsset);
+    }
+  };
+
+  private onInterstitialCueEnter() {
+    this.onTimeupdate();
+  }
+
+  private onTimeupdate = () => {
+    const currentTime = this.currentTime;
+    if (currentTime === undefined || this.playbackDisabled) {
+      return;
+    }
+
+    // Only allow timeupdate to advance primary position, seeking is used for jumping back
+    // this prevents primaryPos from being reset to 0 after re-attach
+    if (currentTime > this.timelinePos) {
+      this.timelinePos = currentTime;
+      if (currentTime > this.bufferedPos) {
+        this.checkBuffer();
+      }
+    } else {
+      return;
+    }
+
+    // Check if playback has entered the next item
+    const playingItem = this.playingItem;
+    if (!playingItem || this.playingLastItem) {
+      return;
+    }
+    if (currentTime >= playingItem.end) {
+      this.timelinePos = playingItem.end;
+      const playingIndex = this.findItemIndex(playingItem);
+      this.setSchedu

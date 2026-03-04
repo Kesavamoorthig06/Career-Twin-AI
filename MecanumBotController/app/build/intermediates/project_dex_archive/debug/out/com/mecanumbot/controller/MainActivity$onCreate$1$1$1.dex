@@ -1,0 +1,201 @@
+ c_offset1 * 3 + 0 ], scope.palette[ c_offset2 * 3 + 0 ], mu );
+			clist[ offset + 1 ] = lerp( scope.palette[ c_offset1 * 3 + 1 ], scope.palette[ c_offset2 * 3 + 1 ], mu );
+			clist[ offset + 2 ] = lerp( scope.palette[ c_offset1 * 3 + 2 ], scope.palette[ c_offset2 * 3 + 2 ], mu );
+
+		}
+
+		function VIntY( q, offset, isol, x, y, z, valp1, valp2, c_offset1, c_offset2 ) {
+
+			const mu = ( isol - valp1 ) / ( valp2 - valp1 ),
+				nc = scope.normal_cache;
+
+			vlist[ offset + 0 ] = x;
+			vlist[ offset + 1 ] = y + mu * scope.delta;
+			vlist[ offset + 2 ] = z;
+
+			const q2 = q + scope.yd * 3;
+
+			nlist[ offset + 0 ] = lerp( nc[ q + 0 ], nc[ q2 + 0 ], mu );
+			nlist[ offset + 1 ] = lerp( nc[ q + 1 ], nc[ q2 + 1 ], mu );
+			nlist[ offset + 2 ] = lerp( nc[ q + 2 ], nc[ q2 + 2 ], mu );
+
+			clist[ offset + 0 ] = lerp( scope.palette[ c_offset1 * 3 + 0 ], scope.palette[ c_offset2 * 3 + 0 ], mu );
+			clist[ offset + 1 ] = lerp( scope.palette[ c_offset1 * 3 + 1 ], scope.palette[ c_offset2 * 3 + 1 ], mu );
+			clist[ offset + 2 ] = lerp( scope.palette[ c_offset1 * 3 + 2 ], scope.palette[ c_offset2 * 3 + 2 ], mu );
+
+		}
+
+		function VIntZ( q, offset, isol, x, y, z, valp1, valp2, c_offset1, c_offset2 ) {
+
+			const mu = ( isol - valp1 ) / ( valp2 - valp1 ),
+				nc = scope.normal_cache;
+
+			vlist[ offset + 0 ] = x;
+			vlist[ offset + 1 ] = y;
+			vlist[ offset + 2 ] = z + mu * scope.delta;
+
+			const q2 = q + scope.zd * 3;
+
+			nlist[ offset + 0 ] = lerp( nc[ q + 0 ], nc[ q2 + 0 ], mu );
+			nlist[ offset + 1 ] = lerp( nc[ q + 1 ], nc[ q2 + 1 ], mu );
+			nlist[ offset + 2 ] = lerp( nc[ q + 2 ], nc[ q2 + 2 ], mu );
+
+			clist[ offset + 0 ] = lerp( scope.palette[ c_offset1 * 3 + 0 ], scope.palette[ c_offset2 * 3 + 0 ], mu );
+			clist[ offset + 1 ] = lerp( scope.palette[ c_offset1 * 3 + 1 ], scope.palette[ c_offset2 * 3 + 1 ], mu );
+			clist[ offset + 2 ] = lerp( scope.palette[ c_offset1 * 3 + 2 ], scope.palette[ c_offset2 * 3 + 2 ], mu );
+
+		}
+
+		function compNorm( q ) {
+
+			const q3 = q * 3;
+
+			if ( scope.normal_cache[ q3 ] === 0.0 ) {
+
+				scope.normal_cache[ q3 + 0 ] = scope.field[ q - 1 ] - scope.field[ q + 1 ];
+				scope.normal_cache[ q3 + 1 ] =
+					scope.field[ q - scope.yd ] - scope.field[ q + scope.yd ];
+				scope.normal_cache[ q3 + 2 ] =
+					scope.field[ q - scope.zd ] - scope.field[ q + scope.zd ];
+
+			}
+
+		}
+
+		// Returns total number of triangles. Fills triangles.
+		// (this is where most of time is spent - it's inner work of O(n3) loop )
+
+		function polygonize( fx, fy, fz, q, isol ) {
+
+			// cache indices
+			const q1 = q + 1,
+				qy = q + scope.yd,
+				qz = q + scope.zd,
+				q1y = q1 + scope.yd,
+				q1z = q1 + scope.zd,
+				qyz = q + scope.yd + scope.zd,
+				q1yz = q1 + scope.yd + scope.zd;
+
+			let cubeindex = 0;
+			const field0 = scope.field[ q ],
+				field1 = scope.field[ q1 ],
+				field2 = scope.field[ qy ],
+				field3 = scope.field[ q1y ],
+				field4 = scope.field[ qz ],
+				field5 = scope.field[ q1z ],
+				field6 = scope.field[ qyz ],
+				field7 = scope.field[ q1yz ];
+
+			if ( field0 < isol ) cubeindex |= 1;
+			if ( field1 < isol ) cubeindex |= 2;
+			if ( field2 < isol ) cubeindex |= 8;
+			if ( field3 < isol ) cubeindex |= 4;
+			if ( field4 < isol ) cubeindex |= 16;
+			if ( field5 < isol ) cubeindex |= 32;
+			if ( field6 < isol ) cubeindex |= 128;
+			if ( field7 < isol ) cubeindex |= 64;
+
+			// if cube is entirely in/out of the surface - bail, nothing to draw
+
+			const bits = edgeTable[ cubeindex ];
+			if ( bits === 0 ) return 0;
+
+			const d = scope.delta,
+				fx2 = fx + d,
+				fy2 = fy + d,
+				fz2 = fz + d;
+
+			// top of the cube
+
+			if ( bits & 1 ) {
+
+				compNorm( q );
+				compNorm( q1 );
+				VIntX( q * 3, 0, isol, fx, fy, fz, field0, field1, q, q1 );
+
+			}
+
+			if ( bits & 2 ) {
+
+				compNorm( q1 );
+				compNorm( q1y );
+				VIntY( q1 * 3, 3, isol, fx2, fy, fz, field1, field3, q1, q1y );
+
+			}
+
+			if ( bits & 4 ) {
+
+				compNorm( qy );
+				compNorm( q1y );
+				VIntX( qy * 3, 6, isol, fx, fy2, fz, field2, field3, qy, q1y );
+
+			}
+
+			if ( bits & 8 ) {
+
+				compNorm( q );
+				compNorm( qy );
+				VIntY( q * 3, 9, isol, fx, fy, fz, field0, field2, q, qy );
+
+			}
+
+			// bottom of the cube
+
+			if ( bits & 16 ) {
+
+				compNorm( qz );
+				compNorm( q1z );
+				VIntX( qz * 3, 12, isol, fx, fy, fz2, field4, field5, qz, q1z );
+
+			}
+
+			if ( bits & 32 ) {
+
+				compNorm( q1z );
+				compNorm( q1yz );
+				VIntY(
+					q1z * 3,
+					15,
+					isol,
+					fx2,
+					fy,
+					fz2,
+					field5,
+					field7,
+					q1z,
+					q1yz
+				);
+
+			}
+
+			if ( bits & 64 ) {
+
+				compNorm( qyz );
+				compNorm( q1yz );
+				VIntX(
+					qyz * 3,
+					18,
+					isol,
+					fx,
+					fy2,
+					fz2,
+					field6,
+					field7,
+					qyz,
+					q1yz
+				);
+
+			}
+
+			if ( bits & 128 ) {
+
+				compNorm( qz );
+				compNorm( qyz );
+				VIntY( qz * 3, 21, isol, fx, fy, fz2, field4, field6, qz, qyz );
+
+			}
+
+			// vertical lines of the cube
+			if ( bits & 256 ) {
+
+				compNorm(

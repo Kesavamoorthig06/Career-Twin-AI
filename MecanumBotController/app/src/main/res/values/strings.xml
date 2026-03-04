@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">MecanumBot Controller</string>
+    <string name="btn_forward">Forward</string>
+    <string name="btn_backward">Backward</string>
+    <string name="btn_left">Strafe L</string>
+    <string name="btn_right">Strafe R</string>
+    <string name="btn_rotate_left">Rotate L</string>
+    <string name="btn_rotate_right">Rotate R</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_connect">Connect</string>
+    <string name="btn_disconnect">Disconnect</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+</resources>

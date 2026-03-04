@@ -1,0 +1,1370 @@
+ency;
+  }
+
+  set targetLatency(latency: number) {
+    this.latencyController.targetLatency = latency;
+  }
+
+  /**
+   * the rate at which the edge of the current live playlist is advancing or 1 if there is none
+   */
+  get drift(): number | null {
+    return this.latencyController.drift;
+  }
+
+  /**
+   * set to true when startLoad is called before MANIFEST_PARSED event
+   */
+  get forceStartLoad(): boolean {
+    return this.streamController.forceStartLoad;
+  }
+
+  /**
+   * ContentSteering pathways getter
+   */
+  get pathways(): string[] {
+    return this.levelController.pathways;
+  }
+
+  /**
+   * ContentSteering pathwayPriority getter/setter
+   */
+  get pathwayPriority(): string[] | null {
+    return this.levelController.pathwayPriority;
+  }
+
+  set pathwayPriority(pathwayPriority: string[]) {
+    this.levelController.pathwayPriority = pathwayPriority;
+  }
+
+  /**
+   * returns true when all SourceBuffers are buffered to the end
+   */
+  get bufferedToEnd(): boolean {
+    return !!this.bufferController?.bufferedToEnd;
+  }
+
+  /**
+   * returns Interstitials Program Manager
+   */
+  get interstitialsManager(): InterstitialsManager | null {
+    return this.interstitialsController?.interstitialsManager || null;
+  }
+
+  /**
+   * returns mediaCapabilities.decodingInfo for a variant/rendition
+   */
+  getMediaDecodingInfo(
+    level: Level,
+    audioTracks: MediaPlaylist[] = this.allAudioTracks,
+  ): Promise<MediaDecodingInfo> {
+    const audioTracksByGroup = getAudioTracksByGroup(audioTracks);
+    return getMediaDecodingInfoPromise(
+      level,
+      audioTracksByGroup,
+      navigator.mediaCapabilities,
+    );
+  }
+}
+
+export type InFlightFragments = {
+  [PlaylistLevelType.MAIN]: InFlightData;
+  [PlaylistLevelType.AUDIO]?: InFlightData;
+  [PlaylistLevelType.SUBTITLE]?: InFlightData;
+};
+export type {
+  AudioSelectionOption,
+  SubtitleSelectionOption,
+  VideoSelectionOption,
+  MediaPlaylist,
+  ErrorDetails,
+  ErrorTypes,
+  Events,
+  Level,
+  LevelDetails,
+  HlsListeners,
+  HlsEventEmitter,
+  HlsConfig,
+  BufferInfo,
+  BufferTimeRange,
+  HdcpLevel,
+  AbrController,
+  AudioStreamController,
+  AudioTrackController,
+  BasePlaylistController,
+  BaseStreamController,
+  BufferController,
+  CapLevelController,
+  CMCDController,
+  ContentSteeringController,
+  EMEController,
+  ErrorController,
+  FPSController,
+  InterstitialsController,
+  StreamController,
+  SubtitleStreamController,
+  SubtitleTrackController,
+  EwmaBandWidthEstimator,
+  InterstitialsManager,
+  Decrypter,
+  FragmentLoader,
+  KeyLoader,
+  TaskLoop,
+  TransmuxerInterface,
+  InFlightData,
+  State,
+  XhrLoader,
+  FetchLoader,
+  Cues,
+  M3U8Parser,
+};
+export type {
+  ABRControllerConfig,
+  BufferControllerConfig,
+  CapLevelControllerConfig,
+  CMCDControllerConfig,
+  EMEControllerConfig,
+  DRMSystemConfiguration,
+  DRMSystemsConfiguration,
+  DRMSystemOptions,
+  FPSControllerConfig,
+  FragmentLoaderConfig,
+  FragmentLoaderConstructor,
+  GapControllerConfig,
+  HlsLoadPolicies,
+  LevelControllerConfig,
+  LoaderConfig,
+  LoadPolicy,
+  MP4RemuxerConfig,
+  PlaylistLoaderConfig,
+  PlaylistLoaderConstructor,
+  RetryConfig,
+  SelectionPreferences,
+  StreamControllerConfig,
+  LatencyControllerConfig,
+  MetadataControllerConfig,
+  TimelineControllerConfig,
+  TSDemuxerConfig,
+} from './config';
+export type { MediaKeySessionContext } from './controller/eme-controller';
+export type {
+  FragmentState,
+  FragmentTracker,
+} from './controller/fragment-tracker';
+export type {
+  PathwayClone,
+  SteeringManifest,
+  UriReplacement,
+} from './controller/content-steering-controller';
+export type {
+  NetworkErrorAction,
+  ErrorActionFlags,
+  IErrorAction,
+} from './controller/error-controller';
+export type {
+  HlsAssetPlayer,
+  HlsAssetPlayerConfig,
+  InterstitialPlayer,
+} from './controller/interstitial-player';
+export type { PlayheadTimes } from './controller/interstitials-controller';
+export type {
+  InterstitialScheduleDurations,
+  InterstitialScheduleEventItem,
+  InterstitialScheduleItem,
+  InterstitialSchedulePrimaryItem,
+} from './controller/interstitials-schedule';
+export type { TimelineController } from './controller/timeline-controller';
+export type { DecrypterAesMode } from './crypt/decrypter-aes-mode';
+export type { DateRange, DateRangeCue } from './loader/date-range';
+export type { LoadStats } from './loader/load-stats';
+export type { LevelKey } from './loader/level-key';
+export type {
+  BaseSegment,
+  Fragment,
+  MediaFragment,
+  Part,
+  ElementaryStreams,
+  ElementaryStreamTypes,
+  ElementaryStreamInfo,
+} from './loader/fragment';
+export type {
+  FragLoadFailResult,
+  FragmentLoadProgressCallback,
+  LoadError,
+} from './loader/fragment-loader';
+export type { KeyLoaderInfo } from './loader/key-loader';
+export type { DecryptData } from './loader/level-key';
+export type {
+  AssetListJSON,
+  BaseData,
+  InterstitialAssetId,
+  InterstitialAssetItem,
+  InterstitialEvent,
+  InterstitialEventWithAssetList,
+  InterstitialId,
+  PlaybackRestrictions,
+  SnapOptions,
+  TimelineOccupancy,
+} from './loader/interstitial-event';
+export type { ParsedMultivariantPlaylist } from './loader/m3u8-parser';
+export type {
+  AttachMediaSourceData,
+  BaseTrack,
+  BaseTrackSet,
+  BufferCreatedTrack,
+  BufferCreatedTrackSet,
+  ExtendedSourceBuffer,
+  MediaOverrides,
+  ParsedTrack,
+  SourceBufferName,
+  SourceBufferListener,
+  SourceBufferTrack,
+  SourceBufferTrackSet,
+} from './types/buffer';
+export type {
+  ComponentAPI,
+  AbrComponentAPI,
+  NetworkComponentAPI,
+} from './types/component-api';
+export type {
+  TrackLoadingData,
+  TrackLoadedData,
+  AssetListLoadedData,
+  AssetListLoadingData,
+  AudioTrackLoadedData,
+  AudioTrackUpdatedData,
+  AudioTracksUpdatedData,
+  AudioTrackSwitchedData,
+  AudioTrackSwitchingData,
+  BackBufferData,
+  BufferAppendedData,
+  BufferAppendingData,
+  BufferCodecsData,
+  BufferCreatedData,
+  BufferEOSData,
+  BufferFlushedData,
+  BufferFlushingData,
+  CuesParsedData,
+  ErrorData,
+  FPSDropData,
+  FPSDropLevelCappingData,
+  FragBufferedData,
+  FragChangedData,
+  FragDecryptedData,
+  FragLoadedData,
+  FragLoadEmergencyAbortedData,
+  FragLoadingData,
+  FragParsedData,
+  FragParsingInitSegmentData,
+  FragParsingMetadataData,
+  FragParsingUserdataData,
+  InitPTSFoundData,
+  KeyLoadedData,
+  KeyLoadingData,
+  LevelLoadedData,
+  LevelLoadingData,
+  LevelPTSUpdatedData,
+  LevelsUpdatedData,
+  LevelSwitchedData,
+  LevelSwitchingData,
+  LevelUpdatedData,
+  LiveBackBufferData,
+  ContentSteeringOptions,
+  ManifestLoadedData,
+  ManifestLoadingData,
+  ManifestParsedData,
+  MaxAutoLevelUpdatedData,
+  MediaAttachedData,
+  MediaAttachingData,
+  MediaDetachedData,
+  MediaDetachingData,
+  MediaEndedData,
+  NonNativeTextTrack,
+  NonNativeTextTracksData,
+  PartsLoadedData,
+  SteeringManifestLoadedData,
+  SubtitleFragProcessedData,
+  SubtitleTrackLoadedData,
+  SubtitleTrackUpdatedData,
+  SubtitleTracksUpdatedData,
+  SubtitleTrackSwitchData,
+  InterstitialsUpdatedData,
+  InterstitialsBufferedToBoundaryData,
+  InterstitialAssetPlayerCreatedData,
+  InterstitialStartedData,
+  InterstitialEndedData,
+  InterstitialAssetStartedData,
+  InterstitialAssetEndedData,
+  InterstitialAssetErrorData,
+  InterstitialsPrimaryResumed,
+} from './types/events';
+export type {
+  MetadataSample,
+  MetadataSchema,
+  UserdataSample,
+} from './types/demuxer';
+export type {
+  InitSegmentData,
+  RemuxedMetadata,
+  RemuxedTrack,
+  RemuxedUserdata,
+  RemuxerResult,
+} from './types/remuxer';
+export type { AttrList } from './utils/attr-list';
+export type { Bufferable } from './utils/buffer-helper';
+export type { CaptionScreen } from './utils/cea-608-parser';
+export type { CuesInterface } from './utils/cues';
+export type {
+  CodecsParsed,
+  HdcpLevels,
+  HlsSkip,
+  HlsUrlParameters,
+  LevelAttributes,
+  LevelParsed,
+  VariableMap,
+  VideoRange,
+  VideoRangeValues,
+} from './types/level';
+export type {
+  PlaylistLevelType,
+  HlsChunkPerformanceTiming,
+  HlsPerformanceTiming,
+  HlsProgressivePerformanceTiming,
+  PlaylistContextType,
+  PlaylistLoaderContext,
+  FragmentLoaderContext,
+  KeyLoaderContext,
+  Loader,
+  LoaderStats,
+  LoaderContext,
+  LoaderResponse,
+  LoaderConfiguration,
+  LoaderCallbacks,
+  LoaderOnProgress,
+  LoaderOnAbort,
+  LoaderOnError,
+  LoaderOnSuccess,
+  LoaderOnTimeout,
+} from './types/loader';
+export type { ILogFunction, ILogger, Logger } from './utils/logger';
+export type {
+  MediaAttributes,
+  MediaPlaylistType,
+  MainPlaylistType,
+  AudioPlaylistType,
+  SubtitlePlaylistType,
+} from './types/media-playlist';
+export type { Track, TrackSet } from './types/track';
+export type { ChunkMetadata, TransmuxerResult } from './types/transmuxer';
+export type { MediaDecodingInfo } from './utils/mediacapabilities-helper';
+export type {
+  MediaKeyFunc,
+  KeySystems,
+  KeySystemFormats,
+} from './utils/mediakeys-helper';
+export type {
+  RationalTimestamp,
+  TimestampOffset,
+} from './utils/timescale-conversion';
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          import { getId3Frames } from '@svta/common-media-library/id3/getId3Frames';
+import { isId3TimestampFrame } from '@svta/common-media-library/id3/isId3TimestampFrame';
+import { Events } from '../events';
+import {
+  isDateRangeCueAttribute,
+  isSCTE35Attribute,
+} from '../loader/date-range';
+import { MetadataSchema } from '../types/demuxer';
+import { hexToArrayBuffer } from '../utils/hex';
+import { stringify } from '../utils/safe-json-stringify';
+import {
+  clearCurrentCues,
+  removeCuesInRange,
+  sendAddTrackEvent,
+} from '../utils/texttrack-utils';
+import type { MediaFragment } from '../hls';
+import type Hls from '../hls';
+import type { DateRange } from '../loader/date-range';
+import type { LevelDetails } from '../loader/level-details';
+import type { ComponentAPI } from '../types/component-api';
+import type {
+  BufferFlushingData,
+  FragParsingMetadataData,
+  LevelPTSUpdatedData,
+  LevelUpdatedData,
+  MediaAttachingData,
+  MediaDetachingData,
+} from '../types/events';
+
+declare global {
+  interface Window {
+    WebKitDataCue: VTTCue | void;
+  }
+}
+
+const MIN_CUE_DURATION = 0.25;
+
+function getCueClass(): typeof VTTCue | typeof TextTrackCue | undefined {
+  if (typeof self === 'undefined') return undefined;
+  return (self.VTTCue as typeof VTTCue | undefined) || self.TextTrackCue;
+}
+
+function createCueWithDataFields(
+  Cue: typeof VTTCue | typeof TextTrackCue,
+  startTime: number,
+  endTime: number,
+  data: Object,
+  type?: string,
+): VTTCue | TextTrackCue | undefined {
+  let cue = new Cue(startTime, endTime, '');
+  try {
+    (cue as any).value = data;
+    if (type) {
+      (cue as any).type = type;
+    }
+  } catch (e) {
+    cue = new Cue(
+      startTime,
+      endTime,
+      stringify(type ? { type, ...data } : data),
+    );
+  }
+  return cue;
+}
+
+// VTTCue latest draft allows an infinite duration, fallback
+// to MAX_VALUE if necessary
+const MAX_CUE_ENDTIME = (() => {
+  const Cue = getCueClass();
+  try {
+    Cue && new Cue(0, Number.POSITIVE_INFINITY, '');
+  } catch (e) {
+    return Number.MAX_VALUE;
+  }
+  return Number.POSITIVE_INFINITY;
+})();
+
+class ID3TrackController implements ComponentAPI {
+  private hls: Hls | null;
+  private id3Track: TextTrack | null = null;
+  private media: HTMLMediaElement | null = null;
+  private dateRangeCuesAppended: Record<
+    string,
+    | {
+        cues: Record<string, VTTCue | TextTrackCue | undefined>;
+        dateRange: DateRange;
+        durationKnown: boolean;
+      }
+    | undefined
+  > = {};
+  private removeCues: boolean = true;
+  private assetCue?: VTTCue | TextTrackCue;
+
+  constructor(hls) {
+    this.hls = hls;
+    this._registerListeners();
+  }
+
+  public destroy() {
+    this._unregisterListeners();
+    this.id3Track = null;
+    this.media = null;
+    this.dateRangeCuesAppended = {};
+    // @ts-ignore
+    this.hls = this.onEventCueEnter = null;
+  }
+
+  private _registerListeners() {
+    const { hls } = this;
+    if (hls) {
+      hls.on(Events.MEDIA_ATTACHING, this.onMediaAttaching, this);
+      hls.on(Events.MEDIA_ATTACHED, this.onMediaAttached, this);
+      hls.on(Events.MEDIA_DETACHING, this.onMediaDetaching, this);
+      hls.on(Events.MANIFEST_LOADING, this.onManifestLoading, this);
+      hls.on(Events.FRAG_PARSING_METADATA, this.onFragParsingMetadata, this);
+      hls.on(Events.BUFFER_FLUSHING, this.onBufferFlushing, this);
+      hls.on(Events.LEVEL_UPDATED, this.onLevelUpdated, this);
+      hls.on(Events.LEVEL_PTS_UPDATED, this.onLevelPtsUpdated, this);
+    }
+  }
+
+  private _unregisterListeners() {
+    const { hls } = this;
+    if (hls) {
+      hls.off(Events.MEDIA_ATTACHING, this.onMediaAttaching, this);
+      hls.off(Events.MEDIA_ATTACHED, this.onMediaAttached, this);
+      hls.off(Events.MEDIA_DETACHING, this.onMediaDetaching, this);
+      hls.off(Events.MANIFEST_LOADING, this.onManifestLoading, this);
+      hls.off(Events.FRAG_PARSING_METADATA, this.onFragParsingMetadata, this);
+      hls.off(Events.BUFFER_FLUSHING, this.onBufferFlushing, this);
+      hls.off(Events.LEVEL_UPDATED, this.onLevelUpdated, this);
+      hls.off(Events.LEVEL_PTS_UPDATED, this.onLevelPtsUpdated, this);
+    }
+  }
+
+  private onEventCueEnter = () => {
+    if (!this.hls) {
+      return;
+    }
+    this.hls.trigger(Events.EVENT_CUE_ENTER, {});
+  };
+
+  // Add ID3 metatadata text track.
+  private onMediaAttaching(
+    event: Events.MEDIA_ATTACHING,
+    data: MediaAttachingData,
+  ): void {
+    this.media = data.media;
+    if (data.overrides?.cueRemoval === false) {
+      this.removeCues = false;
+    }
+  }
+
+  private onMediaAttached() {
+    const details = this.hls?.latestLevelDetails;
+    if (details) {
+      this.updateDateRangeCues(details);
+    }
+  }
+
+  private onMediaDetaching(
+    event: Events.MEDIA_DETACHING,
+    data: MediaDetachingData,
+  ) {
+    this.media = null;
+    const transferringMedia = !!data.transferMedia;
+    if (transferringMedia) {
+      return;
+    }
+    if (this.id3Track) {
+      if (this.removeCues) {
+        clearCurrentCues(this.id3Track, this.onEventCueEnter);
+      }
+      this.id3Track = null;
+    }
+    this.dateRangeCuesAppended = {};
+  }
+
+  private onManifestLoading() {
+    this.dateRangeCuesAppended = {};
+  }
+
+  private createTrack(media: HTMLMediaElement): TextTrack {
+    const track = this.getID3Track(media.textTracks) as TextTrack;
+    track.mode = 'hidden';
+    return track;
+  }
+
+  private getID3Track(textTracks: TextTrackList): TextTrack | void {
+    if (!this.media) {
+      return;
+    }
+    for (let i = 0; i < textTracks.length; i++) {
+      const textTrack: TextTrack = textTracks[i];
+      if (textTrack.kind === 'metadata' && textTrack.label === 'id3') {
+        // send 'addtrack' when reusing the textTrack for metadata,
+        // same as what we do for captions
+        sendAddTrackEvent(textTrack, this.media);
+
+        return textTrack;
+      }
+    }
+    return this.media.addTextTrack('metadata', 'id3');
+  }
+
+  private onFragParsingMetadata(
+    event: Events.FRAG_PARSING_METADATA,
+    data: FragParsingMetadataData,
+  ) {
+    if (!this.media || !this.hls) {
+      return;
+    }
+
+    const { enableEmsgMetadataCues, enableID3MetadataCues } = this.hls.config;
+    if (!enableEmsgMetadataCues && !enableID3MetadataCues) {
+      return;
+    }
+
+    const { samples } = data;
+
+    // create track dynamically
+    if (!this.id3Track) {
+      this.id3Track = this.createTrack(this.media);
+    }
+
+    const Cue = getCueClass();
+    if (!Cue) {
+      return;
+    }
+
+    for (let i = 0; i < samples.length; i++) {
+      const type = samples[i].type;
+      if (
+        (type === MetadataSchema.emsg && !enableEmsgMetadataCues) ||
+        !enableID3MetadataCues
+      ) {
+        continue;
+      }
+
+      const frames = getId3Frames(samples[i].data);
+      const startTime = samples[i].pts;
+      let endTime: number = startTime + samples[i].duration;
+
+      if (endTime > MAX_CUE_ENDTIME) {
+        endTime = MAX_CUE_ENDTIME;
+      }
+
+      const timeDiff = endTime - startTime;
+      if (timeDiff <= 0) {
+        endTime = startTime + MIN_CUE_DURATION;
+      }
+
+      for (let j = 0; j < frames.length; j++) {
+        const frame = frames[j];
+        // Safari doesn't put the timestamp frame in the TextTrack
+        if (!isId3TimestampFrame(frame)) {
+          // add a bounds to any unbounded cues
+          this.updateId3CueEnds(startTime, type);
+          const cue = createCueWithDataFields(
+            Cue,
+            startTime,
+            endTime,
+            frame,
+            type,
+          );
+          if (cue) {
+            this.id3Track.addCue(cue);
+          }
+        }
+      }
+    }
+  }
+
+  private updateId3CueEnds(startTime: number, type: MetadataSchema) {
+    const cues = this.id3Track?.cues;
+    if (cues) {
+      for (let i = cues.length; i--; ) {
+        const cue = cues[i] as any;
+        if (
+          cue.type === type &&
+          cue.startTime < startTime &&
+          cue.endTime === MAX_CUE_ENDTIME
+        ) {
+          cue.endTime = startTime;
+        }
+      }
+    }
+  }
+
+  private onBufferFlushing(
+    event: Events.BUFFER_FLUSHING,
+    { startOffset, endOffset, type }: BufferFlushingData,
+  ) {
+    const { id3Track, hls } = this;
+    if (!hls) {
+      return;
+    }
+
+    const {
+      config: { enableEmsgMetadataCues, enableID3MetadataCues },
+    } = hls;
+    if (id3Track && (enableEmsgMetadataCues || enableID3MetadataCues)) {
+      let predicate;
+
+      if (type === 'audio') {
+        predicate = (cue) =>
+          (cue as any).type === MetadataSchema.audioId3 &&
+          enableID3MetadataCues;
+      } else if (type === 'video') {
+        predicate = (cue) =>
+          (cue as any).type === MetadataSchema.emsg && enableEmsgMetadataCues;
+      } else {
+        predicate = (cue) =>
+          ((cue as any).type === MetadataSchema.audioId3 &&
+            enableID3MetadataCues) ||
+          ((cue as any).type === MetadataSchema.emsg && enableEmsgMetadataCues);
+      }
+      removeCuesInRange(id3Track, startOffset, endOffset, predicate);
+    }
+  }
+
+  private onLevelUpdated(
+    event: Events.LEVEL_UPDATED,
+    { details }: LevelUpdatedData,
+  ) {
+    this.updateDateRangeCues(details, true);
+  }
+
+  private onLevelPtsUpdated(
+    event: Events.LEVEL_PTS_UPDATED,
+    data: LevelPTSUpdatedData,
+  ) {
+    if (Math.abs(data.drift) > 0.01) {
+      this.updateDateRangeCues(data.details);
+    }
+  }
+
+  private updateDateRangeCues(details: LevelDetails, removeOldCues?: true) {
+    if (!this.hls || !this.media) {
+      return;
+    }
+    const {
+      assetPlayerId,
+      timelineOffset,
+      enableDateRangeMetadataCues,
+      interstitialsController,
+    } = this.hls.config;
+    if (!enableDateRangeMetadataCues) {
+      return;
+    }
+
+    const Cue = getCueClass();
+    if (
+      __USE_INTERSTITIALS__ &&
+      assetPlayerId &&
+      timelineOffset &&
+      !interstitialsController
+    ) {
+      const { fragmentStart, fragmentEnd } = details;
+      let cue = this.assetCue;
+      if (cue) {
+        cue.startTime = fragmentStart;
+        cue.endTime = fragmentEnd;
+      } else if (Cue) {
+        cue = this.assetCue = createCueWithDataFields(
+          Cue,
+          fragmentStart,
+          fragmentEnd,
+          { assetPlayerId: this.hls.config.assetPlayerId },
+          'hlsjs.interstitial.asset',
+        );
+        if (cue) {
+          cue.id = assetPlayerId;
+          this.id3Track ||= this.createTrack(this.media);
+          this.id3Track.addCue(cue);
+          cue.addEventListener('enter', this.onEventCueEnter);
+        }
+      }
+    }
+
+    if (!details.hasProgramDateTime) {
+      return;
+    }
+    const { id3Track } = this;
+    const { dateRanges } = details;
+    const ids = Object.keys(dateRanges);
+    let dateRangeCuesAppended = this.dateRangeCuesAppended;
+    // Remove cues from track not found in details.dateRanges
+    if (id3Track && removeOldCues) {
+      if (id3Track.cues?.length) {
+        const idsToRemove = Object.keys(dateRangeCuesAppended).filter(
+          (id) => !ids.includes(id),
+        );
+        for (let i = idsToRemove.length; i--; ) {
+          const id = idsToRemove[i];
+          const cues = dateRangeCuesAppended[id]?.cues;
+          delete dateRangeCuesAppended[id];
+          if (cues) {
+            Object.keys(cues).forEach((key) => {
+              const cue = cues[key];
+              if (cue) {
+                cue.removeEventListener('enter', this.onEventCueEnter);
+                try {
+                  id3Track.removeCue(cue);
+                } catch (e) {
+                  /* no-op */
+                }
+              }
+            });
+          }
+        }
+      } else {
+        dateRangeCuesAppended = this.dateRangeCuesAppended = {};
+      }
+    }
+    // Exit if the playlist does not have Date Ranges or does not have Program Date Time
+    const lastFragment = details.fragments[details.fragments.length - 1] as
+      | MediaFragment
+      | undefined;
+    if (ids.length === 0 || !Number.isFinite(lastFragment?.programDateTime)) {
+      return;
+    }
+
+    this.id3Track ||= this.createTrack(this.media);
+
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const dateRange = dateRanges[id]!;
+      const startTime = dateRange.startTime;
+
+      // Process DateRanges to determine end-time (known DURATION, END-DATE, or END-ON-NEXT)
+      const appendedDateRangeCues = dateRangeCuesAppended[id];
+      const cues = appendedDateRangeCues?.cues || {};
+      let durationKnown = appendedDateRangeCues?.durationKnown || false;
+      let endTime = MAX_CUE_ENDTIME;
+      const { duration, endDate } = dateRange;
+      if (endDate && duration !== null) {
+        endTime = startTime + duration;
+        durationKnown = true;
+      } else if (dateRange.endOnNext && !durationKnown) {
+        const nextDateRangeWithSameClass = ids.reduce(
+          (candidateDateRange: DateRange | null, id) => {
+            if (id !== dateRange.id) {
+              const otherDateRange = dateRanges[id]!;
+              if (
+                otherDateRange.class === dateRange.class &&
+                otherDateRange.startDate > dateRange.startDate &&
+                (!candidateDateRange ||
+                  dateRange.startDate < candidateDateRange.startDate)
+              ) {
+                return otherDateRange;
+              }
+            }
+            return candidateDateRange;
+          },
+          null,
+        );
+        if (nextDateRangeWithSameClass) {
+          endTime = nextDateRangeWithSameClass.startTime;
+          durationKnown = true;
+        }
+      }
+
+      // Create TextTrack Cues for each MetadataGroup Item (select DateRange attribute)
+      // This is to emulate Safari HLS playback handling of DateRange tags
+      const attributes = Object.keys(dateRange.attr);
+      for (let j = 0; j < attributes.length; j++) {
+        const key = attributes[j];
+        if (!isDateRangeCueAttribute(key)) {
+          continue;
+        }
+        const cue = cues[key];
+        if (cue) {
+          if (durationKnown && !appendedDateRangeCues?.durationKnown) {
+            cue.endTime = endTime;
+          } else if (Math.abs(cue.startTime - startTime) > 0.01) {
+            cue.startTime = startTime;
+            cue.endTime = endTime;
+          }
+        } else if (Cue) {
+          let data = dateRange.attr[key];
+          if (isSCTE35Attribute(key)) {
+            data = hexToArrayBuffer(data);
+          }
+          const payload: any = { key, data };
+          const cue = createCueWithDataFields(
+            Cue,
+            startTime,
+            endTime,
+            payload,
+            MetadataSchema.dateRange,
+          );
+          if (cue) {
+            cue.id = id;
+            this.id3Track.addCue(cue);
+            cues[key] = cue;
+            if (__USE_INTERSTITIALS__ && interstitialsController) {
+              if (key === 'X-ASSET-LIST' || key === 'X-ASSET-URL') {
+                cue.addEventListener('enter', this.onEventCueEnter);
+              }
+            }
+          }
+        }
+      }
+
+      // Keep track of processed DateRanges by ID for updating cues with new DateRange tag attributes
+      dateRangeCuesAppended[id] = {
+        cues,
+        dateRange,
+        durationKnown,
+      };
+    }
+  }
+}
+
+export default ID3TrackController;
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            import { utf8ArrayToStr } from '@svta/common-media-library/utils/utf8ArrayToStr';
+import { findBox } from './mp4-tools';
+import { toTimescaleFromScale } from './timescale-conversion';
+import VTTCue from './vttcue';
+import { parseTimeStamp } from './vttparser';
+import { generateCueId } from './webvtt-parser';
+import type { TimestampOffset } from './timescale-conversion';
+
+export const IMSC1_CODEC = 'stpp.ttml.im1t';
+
+// Time format: h:m:s:frames(.subframes)
+const HMSF_REGEX = /^(\d{2,}):(\d{2}):(\d{2}):(\d{2})\.?(\d+)?$/;
+
+// Time format: hours, minutes, seconds, milliseconds, frames, ticks
+const TIME_UNIT_REGEX = /^(\d*(?:\.\d*)?)(h|m|s|ms|f|t)$/;
+
+const textAlignToLineAlign: Partial<Record<string, LineAlignSetting>> = {
+  left: 'start',
+  center: 'center',
+  right: 'end',
+  start: 'start',
+  end: 'end',
+};
+
+export function parseIMSC1(
+  payload: ArrayBuffer,
+  initPTS: TimestampOffset,
+  callBack: (cues: Array<VTTCue>) => any,
+  errorCallBack: (error: Error) => any,
+) {
+  const results = findBox(new Uint8Array(payload), ['mdat']);
+  if (results.length === 0) {
+    errorCallBack(new Error('Could not parse IMSC1 mdat'));
+    return;
+  }
+
+  const ttmlList = results.map((mdat) => utf8ArrayToStr(mdat));
+
+  const syncTime = toTimescaleFromScale(initPTS.baseTime, 1, initPTS.timescale);
+
+  try {
+    ttmlList.forEach((ttml) => callBack(parseTTML(ttml, syncTime)));
+  } catch (error) {
+    errorCallBack(error);
+  }
+}
+
+function parseTTML(ttml: string, syncTime: number): Array<VTTCue> {
+  const parser = new DOMParser();
+  const xmlDoc = parser.parseFromString(ttml, 'text/xml');
+  const tt = xmlDoc.getElementsByTagName('tt')[0];
+  if (!tt) {
+    throw new Error('Invalid ttml');
+  }
+  const defaultRateInfo = {
+    frameRate: 30,
+    subFrameRate: 1,
+    frameRateMultiplier: 0,
+    tickRate: 0,
+  };
+  const rateInfo: Object = Object.keys(defaultRateInfo).reduce(
+    (result, key) => {
+      result[key] = tt.getAttribute(`ttp:${key}`) || defaultRateInfo[key];
+      return result;
+    },
+    {},
+  );
+
+  const trim = tt.getAttribute('xml:space') !== 'preserve';
+
+  const styleElements = collectionToDictionary(
+    getElementCollection(tt, 'styling', 'style'),
+  );
+  const regionElements = collectionToDictionary(
+    getElementCollection(tt, 'layout', 'region'),
+  );
+  const cueElements = getElementCollection(tt, 'body', '[begin]');
+
+  return [].map
+    .call(cueElements, (cueElement) => {
+      const cueText = getTextContent(cueElement, trim);
+
+      if (!cueText || !cueElement.hasAttribute('begin')) {
+        return null;
+      }
+      const startTime = parseTtmlTime(
+        cueElement.getAttribute('begin'),
+        rateInfo,
+      );
+      const duration = parseTtmlTime(cueElement.getAttribute('dur'), rateInfo);
+      let endTime = parseTtmlTime(cueElement.getAttribute('end'), rateInfo);
+      if (startTime === null) {
+        throw timestampParsingError(cueElement);
+      }
+      if (endTime === null) {
+        if (duration === null) {
+          throw timestampParsingError(cueElement);
+        }
+        endTime = startTime + duration;
+      }
+      const cue = new VTTCue(startTime - syncTime, endTime - syncTime, cueText);
+      cue.id = generateCueId(cue.startTime, cue.endTime, cue.text);
+
+      const region = regionElements[cueElement.getAttribute('region')];
+      const style = styleElements[cueElement.getAttribute('style')];
+
+      // Apply styles to cue
+      const styles = getTtmlStyles(region, style, styleElements);
+      const { textAlign } = styles;
+      if (textAlign) {
+        // cue.positionAlign not settable in FF~2016
+        const lineAlign = textAlignToLineAlign[textAlign];
+        if (lineAlign) {
+          cue.lineAlign = lineAlign;
+        }
+        cue.align = textAlign as AlignSetting;
+      }
+      Object.assign(cue, styles);
+
+      return cue;
+    })
+    .filter((cue) => cue !== null);
+}
+
+function getElementCollection(
+  fromElement,
+  parentName,
+  childName,
+): Array<HTMLElement> {
+  const parent = fromElement.getElementsByTagName(parentName)[0];
+  if (parent) {
+    return [].slice.call(parent.querySelectorAll(childName));
+  }
+  return [];
+}
+
+function collectionToDictionary(elementsWithId: Array<HTMLElement>): {
+  [id: string]: HTMLElement;
+} {
+  return elementsWithId.reduce((dict, element: HTMLElement) => {
+    const id = element.getAttribute('xml:id');
+    if (id) {
+      dict[id] = element;
+    }
+    return dict;
+  }, {});
+}
+
+function getTextContent(element, trim): string {
+  return [].slice.call(element.childNodes).reduce((str, node, i) => {
+    if (node.nodeName === 'br' && i) {
+      return str + '\n';
+    }
+    if (node.childNodes?.length) {
+      return getTextContent(node, trim);
+    } else if (trim) {
+      return str + node.textContent.trim().replace(/\s+/g, ' ');
+    }
+    return str + node.textContent;
+  }, '');
+}
+
+function getTtmlStyles(
+  region,
+  style,
+  styleElements,
+): { [style: string]: string } {
+  const ttsNs = 'http://www.w3.org/ns/ttml#styling';
+  let regionStyle = null;
+  const styleAttributes = [
+    'displayAlign',
+    'textAlign',
+    'color',
+    'backgroundColor',
+    'fontSize',
+    'fontFamily',
+    // 'fontWeight',
+    // 'lineHeight',
+    // 'wrapOption',
+    // 'fontStyle',
+    // 'direction',
+    // 'writingMode'
+  ];
+
+  const regionStyleName = region?.hasAttribute('style')
+    ? region.getAttribute('style')
+    : null;
+
+  if (regionStyleName && styleElements.hasOwnProperty(regionStyleName)) {
+    regionStyle = styleElements[regionStyleName];
+  }
+
+  return styleAttributes.reduce((styles, name) => {
+    const value =
+      getAttributeNS(style, ttsNs, name) ||
+      getAttributeNS(region, ttsNs, name) ||
+      getAttributeNS(regionStyle, ttsNs, name);
+    if (value) {
+      styles[name] = value;
+    }
+    return styles;
+  }, {});
+}
+
+function getAttributeNS(element, ns, name): string | null {
+  if (!element) {
+    return null;
+  }
+  return element.hasAttributeNS(ns, name)
+    ? element.getAttributeNS(ns, name)
+    : null;
+}
+
+function timestampParsingError(node) {
+  return new Error(`Could not parse ttml timestamp ${node}`);
+}
+
+function parseTtmlTime(timeAttributeValue, rateInfo): number | null {
+  if (!timeAttributeValue) {
+    return null;
+  }
+  let seconds: number | null = parseTimeStamp(timeAttributeValue);
+  if (seconds === null) {
+    if (HMSF_REGEX.test(timeAttributeValue)) {
+      seconds = parseHoursMinutesSecondsFrames(timeAttributeValue, rateInfo);
+    } else if (TIME_UNIT_REGEX.test(timeAttributeValue)) {
+      seconds = parseTimeUnits(timeAttributeValue, rateInfo);
+    }
+  }
+  return seconds;
+}
+
+function parseHoursMinutesSecondsFrames(timeAttributeValue, rateInfo): number {
+  const m = HMSF_REGEX.exec(timeAttributeValue) as Array<any>;
+  const frames = (m[4] | 0) + (m[5] | 0) / rateInfo.subFrameRate;
+  return (
+    (m[1] | 0) * 3600 +
+    (m[2] | 0) * 60 +
+    (m[3] | 0) +
+    frames / rateInfo.frameRate
+  );
+}
+
+function parseTimeUnits(timeAttributeValue, rateInfo): number {
+  const m = TIME_UNIT_REGEX.exec(timeAttributeValue) as Array<any>;
+  const value = Number(m[1]);
+  const unit = m[2];
+  switch (unit) {
+    case 'h':
+      return value * 3600;
+    case 'm':
+      return value * 60;
+    case 'ms':
+      return value * 1000;
+    case 'f':
+      return value / rateInfo.frameRate;
+    case 't':
+      return value / rateInfo.tickRate;
+  }
+  return value;
+}
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      INDX( 	 ‹H	            (   È  è      	      t               EÑ    ` L     DÑ    ÿcv¯ˆ«Üpú¸¯ˆ«Üpú¸¯ˆ«ÜçÆî­«Ü                       a u d i o     aÑ    p ^     DÑ    gÕx¯ˆ«ÜgÕx¯ˆ«ÜgÕx¯ˆ«Ü§÷;]«Ü       ê              c h u n k - c a c h e . t s   aÑ    h X     DÑ    gÕx¯ˆ«ÜgÕx¯ˆ«ÜgÕx¯ˆ«Ü§÷;]«Ü       ê              C H U N K - ~ 1 . T S qÑ    € n     DÑ     M¯ˆ«Ü M¯ˆ«Ü M¯ˆ«Ü§÷;]«Ü                    d u m m y - d e m u x e d - t r a c k . t s   qÑ   	 h X     DÑ     M¯ˆ«Ü M¯ˆ«Ü M¯ˆ«Ü§÷;]«Ü                    D U M M Y - ~ 1 . T S ’Ñ    x b     DÑ    F½¯ˆ«ÜF½¯ˆ«ÜF½¯ˆ«Üƒ©;]«Ü       ï              i n j e c t - w o r k e r . t s       ’Ñ    h X     DÑ    F½¯ˆ«ÜF½¯ˆ«ÜF½¯ˆ«Üƒ©;]«Ü       ï              I N J E C T ~ 1 . T S ®Ñ    p \     DÑ    Ô¸¯ˆ«ÜÔ¸¯ˆ«ÜÔ¸¯ˆ«Üƒ©;]«Ü        ª              m p 4 d e m u x e r . t s    ®Ñ    h X     DÑ    Ô¸¯ˆ«ÜÔ¸¯ˆ«ÜÔ¸¯ˆ«Üƒ©;]«Ü        ª            	 M P 4 D E M ~ 1 . T S ¹Ñ    p \     DÑ    ƒ–¹¯ˆ«Üs½¹¯ˆ«Üs½¹¯ˆ«Üƒ©;]«Ü        ù              s a m p l e - a e s . t s    ¹Ñ    h X     DÑ    ƒ–¹¯ˆ«Üs½¹¯ˆ«Üs½¹¯ˆ«Üƒ©;]«Ü        ù              S A M P L E ~ 1 . T S ÃÑ    € p     DÑ    ¨º¯ˆ«Ü¨º¯ˆ«Ü¨º¯ˆ«Üƒ©;]«Ü @      Å2              t r a n s m u x e r - i n t e r f a c e . t s ÄÑ    € j     DÑ    rÏº¯ˆ«ÜrÏº¯ˆ«ÜrÏº¯ˆ«Ü§÷;]«Ü        á              t r a n s m u x e r - w o r k e r . t s     ÅÑ    p \   	 DÑ    rÏº¯ˆ«Üé}¼¯ˆ«Üé}¼¯ˆ«Üƒ©;]«Ü P      ‚@              t r a n s m u x e r . t s    ÃÑ    h X     DÑ    ¨º¯ˆ«Ü¨º¯ˆ«Ü¨º¯ˆ«Üƒ©;]«Ü @      Å2              T R A N S M ~ 1 . T S ÄÑ    h X     DÑ    rÏº¯ˆ«ÜrÏº¯ˆ«ÜrÏº¯ˆ«Ü§÷;]«Ü        á              T R A N S M ~ 2 . T S ÅÑ    h X     DÑ    rÏº¯ˆ«Üé}¼¯ˆ«Üé}¼¯ˆ«Üƒ©;]«Ü P      ‚@              T R A N S M ~ 3 . T S ÇÑ    p Z     DÑ    ¹Ë¼¯ˆ«ÜMò¼¯ˆ«ÜMò¼¯ˆ«Ü’Ğ;]«Ü €      A}              t s d e m u x e r . 	 s      ÇÑ    h X     DÑ    ¹Ë¼¯ˆ«ÜMò¼¯ˆ«ÜMò¼¯ˆ«Ü’Ğ;]«Ü €      A}              T S D E M U ~ 1 . T S SÑ    ` L     DÑ    Nw¯ˆ«Ü»„¯ˆ«Ü»„¯ˆ«ÜçÆî­«Ü                       v i d e o                                                                                                                                                                                                                                                                                                                 	                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               	                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               	                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               	 // ensure the worker ends up in the bundle
+// If the worker should not be included this gets aliased to empty.js
+import './transmuxer-worker';
+import { version } from '../version';
+
+const workerStore: Record<string, WorkerContext> = {};
+
+export function hasUMDWorker(): boolean {
+  return typeof __HLS_WORKER_BUNDLE__ === 'function';
+}
+
+export type WorkerContext = {
+  worker: Worker;
+  objectURL?: string;
+  scriptURL?: string;
+  clientCount: number;
+};
+
+export function injectWorker(): WorkerContext {
+  const workerContext = workerStore[version];
+  if (workerContext) {
+    workerContext.clientCount++;
+    return workerContext;
+  }
+  const blob = new self.Blob(
+    [
+      `var exports={};var module={exports:exports};function define(f){f()};define.amd=true;(${__HLS_WORKER_BUNDLE__.toString()})(true);`,
+    ],
+    {
+      type: 'text/javascript',
+    },
+  );
+  const objectURL = self.URL.createObjectURL(blob);
+  const worker = new self.Worker(objectURL);
+  const result = {
+    worker,
+    objectURL,
+    clientCount: 1,
+  };
+  workerStore[version] = result;
+  return result;
+}
+
+export function loadWorker(path: string): WorkerContext {
+  const workerContext = workerStore[path];
+  if (workerContext) {
+    workerContext.clientCount++;
+    return workerContext;
+  }
+  const scriptURL = new self.URL(path, self.location.href).href;
+  const worker = new self.Worker(scriptURL);
+  const result = {
+    worker,
+    scriptURL,
+    clientCount: 1,
+  };
+  workerStore[path] = result;
+  return result;
+}
+
+export function removeWorkerFromStore(path?: string | null) {
+  const workerContext = workerStore[path || version];
+  if (workerContext) {
+    const clientCount = workerContext.clientCount--;
+    if (clientCount === 1) {
+      const { worker, objectURL } = workerContext;
+      delete workerStore[path || version];
+      if (objectURL) {
+        // revoke the Object URL that was used to create transmuxer worker, so as not to leak it
+        self.URL.revokeObjectURL(objectURL);
+      }
+      worker.terminate();
+    }
+  }
+}
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 INDX( 	 ©	            (   P	  è        Ü a               jÑ    p \     iÑ    I‰Œ¯ˆ«Üd°Œ¯ˆ«Üd°Œ¯ˆ«Ü§÷;]«Ü        3              d a t e - r a n g e . t s     jÑ    h X     iÑ    I‰Œ¯ˆ«Üd°Œ¯ˆ«Üd°Œ¯ˆ«Ü§÷;]«Ü        3              D A T E - R ~ 1 . T S ƒÑ    x f     iÑ    ¬¯ˆ«ÜqÔ¯ˆ«ÜqÔ¯ˆ«Ü·<]«Ü 0      */              f r a g m e n t - l o a d e r . t s   †Ñ    h X     iÑ    E¯ˆ«ÜE¯ˆ«ÜE¯ˆ«Ü§÷;]«Ü @      h5              f r a g m e n t . t s ƒÑ    h X     iÑ    ¬¯ˆ«ÜqÔ¯ˆ«ÜqÔ¯ˆ«Ü·<]«Ü 0      */              F R A G M E ~ 1 . T S “Ñ    ˆ v     iÑ    aä¯ˆ«Üaä¯ˆ«Üaä¯ˆ«Ü§÷;]«Ü        (              i n t e r s t i t i a l - a s s e t - l i s t . t s   ”Ñ    € l     iÑ    aä¯ˆ«Üaä¯ˆ«Üaä¯ˆ«Ü§÷;]«Ü 0      ±"              i n t e r s t i t i a l - e v e n t . t s     “Ñ    h X     iÑ    aä¯ˆ«Üaä¯ˆ«Üaä¯ˆ«Ü§÷;]«Ü        (              I N T E R S ~ 1 . T S ”Ñ    h X     iÑ    aä¯ˆ«Üaä¯ˆ«Üaä¯ˆ« §÷;]«Ü 0      ±"              I N T E R S ~ 2 . T S ™Ñ    p \     iÑ    ¡€‘¯ˆ«Ü·§‘¯ˆ«Ü·§‘¯ˆ«Ü§÷;]«Ü @      á6              k e y - l o a d e r . t s     ™Ñ    h X     iÑ    ¡€‘¯ˆ«Ü·§‘¯ˆ«Ü·§‘¯ˆ«Ü§÷;]«Ü @      á6              K E Y - L O ~ 1 . T S Ñ    x b     iÑ    ÿ¶¯ˆ«Ü*&·¯ˆ«Ü*&·¯ˆ«Ü§÷;]«Ü        @              l e v e l - d e t a i l s . t s       ŸÑ    p Z     iÑ    NL·¯ˆ«ÜNL·¯ˆ«ÜNL·¯ˆ«Ü§÷;]«Ü 0      ,!              l e v e l - k e y . t s       Ñ    h X     iÑ    ÿ¶¯ˆ«Ü*&·¯ˆ«Ü*&·¯ˆ«Ü§÷;]«Ü        @              L E V E L - ~ 1 . T S ŸÑ    h X     iÑ    NL·¯ˆ«ÜNL·¯ˆ«ÜNL·¯ˆ«Ü§÷;]«Ü 0      ,!              L E V E L - ~ 2 . T S ¡Ñ    p \     iÑ    gs·¯ˆ«Üšš·¯ˆ«Üšš·¯ˆ«Ü§÷;]«Ü      	              l o a d - s t a t s . t s     ¡Ñ    h X     iÑ    gs·¯ˆ«Üšš·¯ˆ«Üšš·¯ˆ«Ü§÷;]«Ü      	              L O A D - S ~ 1 . T S ¤Ñ    p ^     iÑ    ¥Á·¯ˆ«ÜÁè·¯ˆ«ÜÁè·¯ˆ«Ü·<]«Ü       ¾†              m 3 u 8 - p  r s e r . t s   ¤Ñ    h X     iÑ    ¥Á·¯ˆ«ÜÁè·¯ˆ«ÜÁè·¯ˆ«Ü·<]«Ü       ¾†              M 3 U 8 - P ~ 1 . T S µÑ    x f     iÑ    SH¹¯ˆ«Üdo¹¯ˆ«Üdo¹¯ˆ«Ü·<]«Ü `      ”_              p l a y l i s t - l o a d e r . t s   µÑ    h X     iÑ    SH¹¯ˆ«Üdo¹¯ˆ«Üdo¹¯ˆ«Ü·<]«Ü `      ”_              P L A Y L I ~ 1 . T S                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   import {
+  type AssetListJSON,
+  getInterstitialUrl,
+  type InterstitialEventWithAssetList,
+} from './interstitial-event';
+import { ErrorDetails, ErrorTypes } from '../errors';
+import { Events } from '../events';
+import type { InterstitialEvent } from './interstitial-event';
+import type Hls from '../hls';
+import type { ErrorData } from '../types/events';
+import type {
+  Loader,
+  LoaderCallbacks,
+  LoaderConfiguration,
+  LoaderContext,
+  LoaderResponse,
+  LoaderStats,
+} from '../types/loader';
+
+export class AssetListLoader {
+  private hls: Hls;
+
+  constructor(hls: Hls) {
+    this.hls = hls;
+  }
+
+  destroy() {
+    // @ts-ignore
+    this.hls = null;
+  }
+
+  loadAssetList(
+    interstitial: InterstitialEventWithAssetList,
+    hlsStartOffset: number | undefined,
+  ): Loader<LoaderContext> | undefined {
+    const assetListUrl = interstitial.assetListUrl;
+    let url: URL;
+    try {
+      url = getInterstitialUrl(
+        assetListUrl,
+        this.hls.sessionId,
+        interstitial.baseUrl,
+      );
+    } catch (error) {
+      const errorData = this.assignAssetListError(
+        interstitial,
+        ErrorDetails.ASSET_LIST_LOAD_ERROR,
+        error,
+        assetListUrl,
+      );
+      this.hls.trigger(Events.ERROR, errorData);
+      return;
+    }
+    if (hlsStartOffset && url.protocol !== 'data:') {
+      url.searchParams.set('_HLS_start_offset', '' + hlsStartOffset);
+    }
+    const config = this.hls.config;
+    const Loader = config.loader;
+    const loader = new Loader(config) as Loader<LoaderContext>;
+    const context: LoaderContext = {
+      responseType: 'json',
+      url: url.href,
+    };
+    const loadPolicy = config.interstitialAssetListLoadPolicy.default;
+    const loaderConfig: LoaderConfiguration = {
+      loadPolicy,
+      timeout: loadPolicy.maxLoadTimeMs,
+      maxRetry: 0,
+      retryDelay: 0,
+      maxRetryDelay: 0,
+    };
+    const callbacks: LoaderCallbacks<LoaderContext> = {
+      onSuccess: (
+        response: LoaderResponse,
+        stats: LoaderStats,
+        context: LoaderContext,
+        networkDetails: any,
+      ) => {
+        const assetListResponse = response.data as AssetListJSON;
+        const assets = assetListResponse?.ASSETS;
+        if (!Array.isArray(assets)) {
+          const errorData = this.assignAssetListError(
+            interstitial,
+            ErrorDetails.ASSET_LIST_PARSING_ERROR,
+            new Error(`Invalid interstitial asset list`),
+            context.url,
+            stats,
+            networkDetails,
+          );
+          this.hls.trigger(Events.ERROR, errorData);
+          return;
+        }
+        interstitial.assetListResponse = assetListResponse;
+        this.hls.trigger(Events.ASSET_LIST_LOADED, {
+          event: interstitial,
+          assetListResponse,
+          networkDetails,
+        });
+      },
+      onError: (
+        error: { code: number; text: string },
+        context: LoaderContext,
+        networkDetails: any,
+        stats: LoaderStats,
+      ) => {
+        const errorData = this.assignAssetListError(
+          interstitial,
+          ErrorDetails.ASSET_LIST_LOAD_ERROR,
+          new Error(
+            `Error loading X-ASSET-LIST: HTTP status ${error.code} ${error.text} (${context.url})`,
+          ),
+          context.url,
+          stats,
+          networkDetails,
+        );
+        this.hls.trigger(Events.ERROR, errorData);
+      },
+      onTimeout: (
+        stats: LoaderStats,
+        context: LoaderContext,
+        networkDetails: any,
+      ) => {
+        const errorData = this.assignAssetListError(
+          interstitial,
+          ErrorDetails.ASSET_LIST_LOAD_TIMEOUT,
+          new Error(`Timeout loading X-ASSET-LIST (${context.url})`),
+          context.url,
+          stats,
+          networkDetails,
+        );
+        this.hls.trigger(Events.ERROR, errorData);
+      },
+    };
+    loader.load(context, loaderConfig, callbacks);
+    this.hls.trigger(Events.ASSET_LIST_LOADING, {
+      event: interstitial,
+    });
+    return loader;
+  }
+
+  assignAssetListError(
+    interstitial: InterstitialEvent,
+    details: ErrorDetails,
+    error: Error,
+    url: string,
+    stats?: LoaderStats,
+    networkDetails?: any,
+  ): ErrorData {
+    interstitial.error = error;
+    r

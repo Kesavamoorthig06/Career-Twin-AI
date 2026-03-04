@@ -1,0 +1,99 @@
+endedItem: InterstitialScheduleItem | null = null;
+  private playingAsset: InterstitialAssetItem | null = null;
+  private endedAsset: InterstitialAssetItem | null = null;
+  private bufferingAsset: InterstitialAssetItem | null = null;
+  private shouldPlay: boolean = false;
+
+  constructor(hls: Hls, HlsPlayerClass: typeof Hls) {
+    super('interstitials', hls.logger);
+    this.hls = hls;
+    this.HlsPlayerClass = HlsPlayerClass;
+    this.assetListLoader = new AssetListLoader(hls);
+    this.schedule = new InterstitialsSchedule(
+      this.onScheduleUpdate,
+      hls.logger,
+    );
+    this.registerListeners();
+  }
+
+  private registerListeners() {
+    const hls = this.hls;
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+    if (hls) {
+      hls.on(Events.MEDIA_ATTACHING, this.onMediaAttaching, this);
+      hls.on(Events.MEDIA_ATTACHED, this.onMediaAttached, this);
+      hls.on(Events.MEDIA_DETACHING, this.onMediaDetaching, this);
+      hls.on(Events.MANIFEST_LOADING, this.onManifestLoading, this);
+      hls.on(Events.LEVEL_UPDATED, this.onLevelUpdated, this);
+      hls.on(Events.AUDIO_TRACK_SWITCHING, this.onAudioTrackSwitching, this);
+      hls.on(Events.AUDIO_TRACK_UPDATED, this.onAudioTrackUpdated, this);
+      hls.on(Events.SUBTITLE_TRACK_SWITCH, this.onSubtitleTrackSwitch, this);
+      hls.on(Events.SUBTITLE_TRACK_UPDATED, this.onSubtitleTrackUpdated, this);
+      hls.on(Events.EVENT_CUE_ENTER, this.onInterstitialCueEnter, this);
+      hls.on(Events.ASSET_LIST_LOADED, this.onAssetListLoaded, this);
+      hls.on(Events.BUFFER_APPENDED, this.onBufferAppended, this);
+      hls.on(Events.BUFFER_FLUSHED, this.onBufferFlushed, this);
+      hls.on(Events.BUFFERED_TO_END, this.onBufferedToEnd, this);
+      hls.on(Events.MEDIA_ENDED, this.onMediaEnded, this);
+      hls.on(Events.ERROR, this.onError, this);
+      hls.on(Events.DESTROYING, this.onDestroying, this);
+    }
+  }
+
+  private unregisterListeners() {
+    const hls = this.hls;
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+    if (hls) {
+      hls.off(Events.MEDIA_ATTACHING, this.onMediaAttaching, this);
+      hls.off(Events.MEDIA_ATTACHED, this.onMediaAttached, this);
+      hls.off(Events.MEDIA_DETACHING, this.onMediaDetaching, this);
+      hls.off(Events.MANIFEST_LOADING, this.onManifestLoading, this);
+      hls.off(Events.LEVEL_UPDATED, this.onLevelUpdated, this);
+      hls.off(Events.AUDIO_TRACK_SWITCHING, this.onAudioTrackSwitching, this);
+      hls.off(Events.AUDIO_TRACK_UPDATED, this.onAudioTrackUpdated, this);
+      hls.off(Events.SUBTITLE_TRACK_SWITCH, this.onSubtitleTrackSwitch, this);
+      hls.off(Events.SUBTITLE_TRACK_UPDATED, this.onSubtitleTrackUpdated, this);
+      hls.off(Events.EVENT_CUE_ENTER, this.onInterstitialCueEnter, this);
+      hls.off(Events.ASSET_LIST_LOADED, this.onAssetListLoaded, this);
+      hls.off(Events.BUFFER_CODECS, this.onBufferCodecs, this);
+      hls.off(Events.BUFFER_APPENDED, this.onBufferAppended, this);
+      hls.off(Events.BUFFER_FLUSHED, this.onBufferFlushed, this);
+      hls.off(Events.BUFFERED_TO_END, this.onBufferedToEnd, this);
+      hls.off(Events.MEDIA_ENDED, this.onMediaEnded, this);
+      hls.off(Events.ERROR, this.onError, this);
+      hls.off(Events.DESTROYING, this.onDestroying, this);
+    }
+  }
+
+  startLoad() {
+    // TODO: startLoad - check for waitingItem and retry by resetting schedule
+    this.resumeBuffering();
+  }
+
+  stopLoad() {
+    // TODO: stopLoad - stop all scheule.events[].assetListLoader?.abort() then delete the loaders
+    this.pauseBuffering();
+  }
+
+  resumeBuffering() {
+    this.getBufferingPlayer()?.resumeBuffering();
+  }
+
+  pauseBuffering() {
+    this.getBufferingPlayer()?.pauseBuffering();
+  }
+
+  destroy() {
+    this.unregisterListeners();
+    this.stopLoad();
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+    if (this.assetListLoader) {
+      this.assetListLoader.destroy();
+    }
+    this.emptyPlayerQueue();
+    this.clearScheduleState();
+    if (this.schedule) {
+      this.schedule.destroy();
+    }
+    this.media =
+      this.detachedD

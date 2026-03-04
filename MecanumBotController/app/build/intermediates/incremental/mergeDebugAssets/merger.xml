@@ -1,0 +1,36 @@
+rix array is updated to the appropriate length
+				if ( ! skeleton.boneTexture ) {
+
+					skeleton.computeBoneTexture();
+
+				}
+
+				skeleton.update();
+
+				// copy data if possible otherwise clone it
+				const boneMatrices = skeleton.boneMatrices;
+				if ( ! this.boneMatrices || this.boneMatrices.length !== boneMatrices.length ) {
+
+					this.boneMatrices = boneMatrices.slice();
+
+				} else {
+
+					this.boneMatrices.set( boneMatrices );
+
+				}
+
+			} else {
+
+				this.boneMatrices = null;
+
+			}
+
+		}
+
+		didChange() {
+
+			const mesh = this.mesh;
+			const geometry = mesh.geometry;
+			const primitiveCount = ( geometry.index ? geometry.index.count : geometry.attributes.position.count ) / 3;
+			const identical =
+				this.matrixWorld.equals( mesh.matrixWorld )

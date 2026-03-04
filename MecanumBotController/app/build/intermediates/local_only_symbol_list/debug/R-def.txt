@@ -1,0 +1,15 @@
+R_DEF: Internal format may change without notice
+local
+string app_name
+string btn_backward
+string btn_connect
+string btn_disconnect
+string btn_forward
+string btn_left
+string btn_right
+string btn_rotate_left
+string btn_rotate_right
+string btn_stop
+string status_connected
+string status_disconnected
+style Theme.MecanumBotController
