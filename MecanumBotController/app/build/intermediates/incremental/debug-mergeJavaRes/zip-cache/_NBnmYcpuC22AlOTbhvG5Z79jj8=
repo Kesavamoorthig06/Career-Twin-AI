@@ -1,0 +1,5285 @@
+;
+  }
+  return false;
+}
+
+/**
+ * AAC demuxer
+ */
+class AACDemuxer extends BaseAudioDemuxer {
+  constructor(observer, config) {
+    super();
+    this.observer = void 0;
+    this.config = void 0;
+    this.observer = observer;
+    this.config = config;
+  }
+  resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration) {
+    super.resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration);
+    this._audioTrack = {
+      container: 'audio/adts',
+      type: 'audio',
+      id: 2,
+      pid: -1,
+      sequenceNumber: 0,
+      segmentCodec: 'aac',
+      samples: [],
+      manifestCodec: audioCodec,
+      duration: trackDuration,
+      inputTimeScale: 90000,
+      dropped: 0
+    };
+  }
+
+  // Source for probe info - https://wiki.multimedia.cx/index.php?title=ADTS
+  static probe(data, logger) {
+    if (!data) {
+      return false;
+    }
+
+    // Check for the ADTS sync word
+    // Look for ADTS header | 1111 1111 | 1111 X00X | where X can be either 0 or 1
+    // Layer bits (position 14 and 15) in header should be always 0 for ADTS
+    // More info https://wiki.multimedia.cx/index.php?title=ADTS
+    const id3Data = getId3Data(data, 0);
+    let offset = (id3Data == null ? void 0 : id3Data.length) || 0;
+    if (probe(data, offset)) {
+      return false;
+    }
+    for (let length = data.length; offset < length; offset++) {
+      if (probe$1(data, offset)) {
+        logger.log('ADTS sync word found !');
+        return true;
+      }
+    }
+    return false;
+  }
+  canParse(data, offset) {
+    return canParse$1(data, offset);
+  }
+  appendFrame(track, data, offset) {
+    initTrackConfig(track, this.observer, data, offset, track.manifestCodec);
+    const frame = appendFrame$2(track, data, offset, this.basePTS, this.frameIndex);
+    if (frame && frame.missing === 0) {
+      return frame;
+    }
+  }
+}
+
+const getAudioBSID = (data, offset) => {
+  // check the bsid to confirm ac-3 | ec-3
+  let bsid = 0;
+  let numBits = 5;
+  offset += numBits;
+  const temp = new Uint32Array(1); // unsigned 32 bit for temporary storage
+  const mask = new Uint32Array(1); // unsigned 32 bit mask value
+  const byte = new Uint8Array(1); // unsigned 8 bit for temporary storage
+  while (numBits > 0) {
+    byte[0] = data[offset];
+    // read remaining bits, upto 8 bits at a time
+    const bits = Math.min(numBits, 8);
+    const shift = 8 - bits;
+    mask[0] = 0xff000000 >>> 24 + shift << shift;
+    temp[0] = (byte[0] & mask[0]) >> shift;
+    bsid = !bsid ? temp[0] : bsid << bits | temp[0];
+    offset += 1;
+    numBits -= bits;
+  }
+  return bsid;
+};
+
+class AC3Demuxer extends BaseAudioDemuxer {
+  constructor(observer) {
+    super();
+    this.observer = void 0;
+    this.observer = observer;
+  }
+  resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration) {
+    super.resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration);
+    this._audioTrack = {
+      container: 'audio/ac-3',
+      type: 'audio',
+      id: 2,
+      pid: -1,
+      sequenceNumber: 0,
+      segmentCodec: 'ac3',
+      samples: [],
+      manifestCodec: audioCodec,
+      duration: trackDuration,
+      inputTimeScale: 90000,
+      dropped: 0
+    };
+  }
+  canParse(data, offset) {
+    return offset + 64 < data.length;
+  }
+  appendFrame(track, data, offset) {
+    const frameLength = appendFrame(track, data, offset, this.basePTS, this.frameIndex);
+    if (frameLength !== -1) {
+      const sample = track.samples[track.samples.length - 1];
+      return {
+        sample,
+        length: frameLength,
+        missing: 0
+      };
+    }
+  }
+  static probe(data) {
+    if (!data) {
+      return false;
+    }
+    const id3Data = getId3Data(data, 0);
+    if (!id3Data) {
+      return false;
+    }
+
+    // look for the ac-3 sync bytes
+    const offset = id3Data.length;
+    if (data[offset] === 0x0b && data[offset + 1] === 0x77 && getId3Timestamp(id3Data) !== undefined &&
+    // check the bsid to confirm ac-3
+    getAudioBSID(data, offset) < 16) {
+      return true;
+    }
+    return false;
+  }
+}
+function appendFrame(track, data, start, pts, frameIndex) {
+  if (start + 8 > data.length) {
+    return -1; // not enough bytes left
+  }
+  if (data[start] !== 0x0b || data[start + 1] !== 0x77) {
+    return -1; // invalid magic
+  }
+
+  // get sample rate
+  const samplingRateCode = data[start + 4] >> 6;
+  if (samplingRateCode >= 3) {
+    return -1; // invalid sampling rate
+  }
+  const samplingRateMap = [48000, 44100, 32000];
+  const sampleRate = samplingRateMap[samplingRateCode];
+
+  // get frame size
+  const frameSizeCode = data[start + 4] & 0x3f;
+  const frameSizeMap = [64, 69, 96, 64, 70, 96, 80, 87, 120, 80, 88, 120, 96, 104, 144, 96, 105, 144, 112, 121, 168, 112, 122, 168, 128, 139, 192, 128, 140, 192, 160, 174, 240, 160, 175, 240, 192, 208, 288, 192, 209, 288, 224, 243, 336, 224, 244, 336, 256, 278, 384, 256, 279, 384, 320, 348, 480, 320, 349, 480, 384, 417, 576, 384, 418, 576, 448, 487, 672, 448, 488, 672, 512, 557, 768, 512, 558, 768, 640, 696, 960, 640, 697, 960, 768, 835, 1152, 768, 836, 1152, 896, 975, 1344, 896, 976, 1344, 1024, 1114, 1536, 1024, 1115, 1536, 1152, 1253, 1728, 1152, 1254, 1728, 1280, 1393, 1920, 1280, 1394, 1920];
+  const frameLength = frameSizeMap[frameSizeCode * 3 + samplingRateCode] * 2;
+  if (start + frameLength > data.length) {
+    return -1;
+  }
+
+  // get channel count
+  const channelMode = data[start + 6] >> 5;
+  let skipCount = 0;
+  if (channelMode === 2) {
+    skipCount += 2;
+  } else {
+    if (channelMode & 1 && channelMode !== 1) {
+      skipCount += 2;
+    }
+    if (channelMode & 4) {
+      skipCount += 2;
+    }
+  }
+  const lfeon = (data[start + 6] << 8 | data[start + 7]) >> 12 - skipCount & 1;
+  const channelsMap = [2, 1, 2, 3, 3, 4, 4, 5];
+  const channelCount = channelsMap[channelMode] + lfeon;
+
+  // build dac3 box
+  const bsid = data[start + 5] >> 3;
+  const bsmod = data[start + 5] & 7;
+  const config = new Uint8Array([samplingRateCode << 6 | bsid << 1 | bsmod >> 2, (bsmod & 3) << 6 | channelMode << 3 | lfeon << 2 | frameSizeCode >> 4, frameSizeCode << 4 & 0xe0]);
+  const frameDuration = 1536 / sampleRate * 90000;
+  const stamp = pts + frameIndex * frameDuration;
+  const unit = data.subarray(start, start + frameLength);
+  track.config = config;
+  track.channelCount = channelCount;
+  track.samplerate = sampleRate;
+  track.samples.push({
+    unit,
+    pts: stamp
+  });
+  return frameLength;
+}
+
+/**
+ * MP3 demuxer
+ */
+class MP3Demuxer extends BaseAudioDemuxer {
+  resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration) {
+    super.resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration);
+    this._audioTrack = {
+      container: 'audio/mpeg',
+      type: 'audio',
+      id: 2,
+      pid: -1,
+      sequenceNumber: 0,
+      segmentCodec: 'mp3',
+      samples: [],
+      manifestCodec: audioCodec,
+      duration: trackDuration,
+      inputTimeScale: 90000,
+      dropped: 0
+    };
+  }
+  static probe(data) {
+    if (!data) {
+      return false;
+    }
+
+    // check if data contains ID3 timestamp and MPEG sync word
+    // Look for MPEG header | 1111 1111 | 111X XYZX | where X can be either 0 or 1 and Y or Z should be 1
+    // Layer bits (position 14 and 15) in header should be always different from 0 (Layer I or Layer II or Layer III)
+    // More info http://www.mp3-tech.org/programmer/frame_header.html
+    const id3Data = getId3Data(data, 0);
+    let offset = (id3Data == null ? void 0 : id3Data.length) || 0;
+
+    // Check for ac-3|ec-3 sync bytes and return false if present
+    if (id3Data && data[offset] === 0x0b && data[offset + 1] === 0x77 && getId3Timestamp(id3Data) !== undefined &&
+    // check the bsid to confirm ac-3 or ec-3 (not mp3)
+    getAudioBSID(data, offset) <= 16) {
+      return false;
+    }
+    for (let length = data.length; offset < length; offset++) {
+      if (probe(data, offset)) {
+        logger.log('MPEG Audio sync word found !');
+        return true;
+      }
+    }
+    return false;
+  }
+  canParse(data, offset) {
+    return canParse(data, offset);
+  }
+  appendFrame(track, data, offset) {
+    if (this.basePTS === null) {
+      return;
+    }
+    return appendFrame$1(track, data, offset, this.basePTS, this.frameIndex);
+  }
+}
+
+const emsgSchemePattern = /\/emsg[-/]ID3/i;
+class MP4Demuxer {
+  constructor(observer, config) {
+    this.remainderData = null;
+    this.timeOffset = 0;
+    this.config = void 0;
+    this.videoTrack = void 0;
+    this.audioTrack = void 0;
+    this.id3Track = void 0;
+    this.txtTrack = void 0;
+    this.config = config;
+  }
+  resetTimeStamp() {}
+  resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration) {
+    const videoTrack = this.videoTrack = dummyTrack('video', 1);
+    const audioTrack = this.audioTrack = dummyTrack('audio', 1);
+    const captionTrack = this.txtTrack = dummyTrack('text', 1);
+    this.id3Track = dummyTrack('id3', 1);
+    this.timeOffset = 0;
+    if (!(initSegment != null && initSegment.byteLength)) {
+      return;
+    }
+    const initData = parseInitSegment(initSegment);
+    if (initData.video) {
+      const {
+        id,
+        timescale,
+        codec,
+        supplemental
+      } = initData.video;
+      videoTrack.id = id;
+      videoTrack.timescale = captionTrack.timescale = timescale;
+      videoTrack.codec = codec;
+      videoTrack.supplemental = supplemental;
+    }
+    if (initData.audio) {
+      const {
+        id,
+        timescale,
+        codec
+      } = initData.audio;
+      audioTrack.id = id;
+      audioTrack.timescale = timescale;
+      audioTrack.codec = codec;
+    }
+    captionTrack.id = RemuxerTrackIdConfig.text;
+    videoTrack.sampleDuration = 0;
+    videoTrack.duration = audioTrack.duration = trackDuration;
+  }
+  resetContiguity() {
+    this.remainderData = null;
+  }
+  static probe(data) {
+    return hasMoofData(data);
+  }
+  demux(data, timeOffset) {
+    this.timeOffset = timeOffset;
+    // Load all data into the avc track. The CMAF remuxer will look for the data in the samples object; the rest of the fields do not matter
+    let videoSamples = data;
+    const videoTrack = this.videoTrack;
+    const textTrack = this.txtTrack;
+    if (this.config.progressive) {
+      // Split the bytestream into two ranges: one encompassing all data up until the start of the last moof, and everything else.
+      // This is done to guarantee that we're sending valid data to MSE - when demuxing progressively, we have no guarantee
+      // that the fetch loader gives us flush moof+mdat pairs. If we push jagged data to MSE, it will throw an exception.
+      if (this.remainderData) {
+        videoSamples = appendUint8Array(this.remainderData, data);
+      }
+      const segmentedData = segmentValidRange(videoSamples);
+      this.remainderData = segmentedData.remainder;
+      videoTrack.samples = segmentedData.valid || new Uint8Array();
+    } else {
+      videoTrack.samples = videoSamples;
+    }
+    const id3Track = this.extractID3Track(videoTrack, timeOffset);
+    textTrack.samples = parseSamples(timeOffset, videoTrack);
+    return {
+      videoTrack,
+      audioTrack: this.audioTrack,
+      id3Track,
+      textTrack: this.txtTrack
+    };
+  }
+  flush() {
+    const timeOffset = this.timeOffset;
+    const videoTrack = this.videoTrack;
+    const textTrack = this.txtTrack;
+    videoTrack.samples = this.remainderData || new Uint8Array();
+    this.remainderData = null;
+    const id3Track = this.extractID3Track(videoTrack, this.timeOffset);
+    textTrack.samples = parseSamples(timeOffset, videoTrack);
+    return {
+      videoTrack,
+      audioTrack: dummyTrack(),
+      id3Track,
+      textTrack: dummyTrack()
+    };
+  }
+  extractID3Track(videoTrack, timeOffset) {
+    const id3Track = this.id3Track;
+    if (videoTrack.samples.length) {
+      const emsgs = findBox(videoTrack.samples, ['emsg']);
+      if (emsgs) {
+        emsgs.forEach(data => {
+          const emsgInfo = parseEmsg(data);
+          if (emsgSchemePattern.test(emsgInfo.schemeIdUri)) {
+            const pts = getEmsgStartTime(emsgInfo, timeOffset);
+            let duration = emsgInfo.eventDuration === 0xffffffff ? Number.POSITIVE_INFINITY : emsgInfo.eventDuration / emsgInfo.timeScale;
+            // Safari takes anything <= 0.001 seconds and maps it to Infinity
+            if (duration <= 0.001) {
+              duration = Number.POSITIVE_INFINITY;
+            }
+            const payload = emsgInfo.payload;
+            id3Track.samples.push({
+              data: payload,
+              len: payload.byteLength,
+              dts: pts,
+              pts: pts,
+              type: MetadataSchema.emsg,
+              duration: duration
+            });
+          } else if (this.config.enableEmsgKLVMetadata && emsgInfo.schemeIdUri.startsWith('urn:misb:KLV:bin:1910.1')) {
+            const pts = getEmsgStartTime(emsgInfo, timeOffset);
+            id3Track.samples.push({
+              data: emsgInfo.payload,
+              len: emsgInfo.payload.byteLength,
+              dts: pts,
+              pts: pts,
+              type: MetadataSchema.misbklv,
+              duration: Number.POSITIVE_INFINITY
+            });
+          }
+        });
+      }
+    }
+    return id3Track;
+  }
+  demuxSampleAes(data, keyData, timeOffset) {
+    return Promise.reject(new Error('The MP4 demuxer does not support SAMPLE-AES decryption'));
+  }
+  destroy() {
+    // @ts-ignore
+    this.config = null;
+    this.remainderData = null;
+    this.videoTrack = this.audioTrack = this.id3Track = this.txtTrack = undefined;
+  }
+}
+function getEmsgStartTime(emsgInfo, timeOffset) {
+  return isFiniteNumber(emsgInfo.presentationTime) ? emsgInfo.presentationTime / emsgInfo.timeScale : timeOffset + emsgInfo.presentationTimeDelta / emsgInfo.timeScale;
+}
+
+/**
+ * SAMPLE-AES decrypter
+ */
+
+class SampleAesDecrypter {
+  constructor(observer, config, keyData) {
+    this.keyData = void 0;
+    this.decrypter = void 0;
+    this.keyData = keyData;
+    this.decrypter = new Decrypter(config, {
+      removePKCS7Padding: false
+    });
+  }
+  decryptBuffer(encryptedData) {
+    return this.decrypter.decrypt(encryptedData, this.keyData.key.buffer, this.keyData.iv.buffer, DecrypterAesMode.cbc);
+  }
+
+  // AAC - encrypt all full 16 bytes blocks starting from offset 16
+  decryptAacSample(samples, sampleIndex, callback) {
+    const curUnit = samples[sampleIndex].unit;
+    if (curUnit.length <= 16) {
+      // No encrypted portion in this sample (first 16 bytes is not
+      // encrypted, see https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/HLS_Sample_Encryption/Encryption/Encryption.html),
+      return;
+    }
+    const encryptedData = curUnit.subarray(16, curUnit.length - curUnit.length % 16);
+    const encryptedBuffer = encryptedData.buffer.slice(encryptedData.byteOffset, encryptedData.byteOffset + encryptedData.length);
+    this.decryptBuffer(encryptedBuffer).then(decryptedBuffer => {
+      const decryptedData = new Uint8Array(decryptedBuffer);
+      curUnit.set(decryptedData, 16);
+      if (!this.decrypter.isSync()) {
+        this.decryptAacSamples(samples, sampleIndex + 1, callback);
+      }
+    }).catch(callback);
+  }
+  decryptAacSamples(samples, sampleIndex, callback) {
+    for (;; sampleIndex++) {
+      if (sampleIndex >= samples.length) {
+        callback();
+        return;
+      }
+      if (samples[sampleIndex].unit.length < 32) {
+        continue;
+      }
+      this.decryptAacSample(samples, sampleIndex, callback);
+      if (!this.decrypter.isSync()) {
+        return;
+      }
+    }
+  }
+
+  // AVC - encrypt one 16 bytes block out of ten, starting from offset 32
+  getAvcEncryptedData(decodedData) {
+    const encryptedDataLen = Math.floor((decodedData.length - 48) / 160) * 16 + 16;
+    const encryptedData = new Int8Array(encryptedDataLen);
+    let outputPos = 0;
+    for (let inputPos = 32; inputPos < decodedData.length - 16; inputPos += 160, outputPos += 16) {
+      encryptedData.set(decodedData.subarray(inputPos, inputPos + 16), outputPos);
+    }
+    return encryptedData;
+  }
+  getAvcDecryptedUnit(decodedData, decryptedData) {
+    const uint8DecryptedData = new Uint8Array(decryptedData);
+    let inputPos = 0;
+    for (let outputPos = 32; outputPos < decodedData.length - 16; outputPos += 160, inputPos += 16) {
+      decodedData.set(uint8DecryptedData.subarray(inputPos, inputPos + 16), outputPos);
+    }
+    return decodedData;
+  }
+  decryptAvcSample(samples, sampleIndex, unitIndex, callback, curUnit) {
+    const decodedData = discardEPB(curUnit.data);
+    const encryptedData = this.getAvcEncryptedData(decodedData);
+    this.decryptBuffer(encryptedData.buffer).then(decryptedBuffer => {
+      curUnit.data = this.getAvcDecryptedUnit(decodedData, decryptedBuffer);
+      if (!this.decrypter.isSync()) {
+        this.decryptAvcSamples(samples, sampleIndex, unitIndex + 1, callback);
+      }
+    }).catch(callback);
+  }
+  decryptAvcSamples(samples, sampleIndex, unitIndex, callback) {
+    if (samples instanceof Uint8Array) {
+      throw new Error('Cannot decrypt samples of type Uint8Array');
+    }
+    for (;; sampleIndex++, unitIndex = 0) {
+      if (sampleIndex >= samples.length) {
+        callback();
+        return;
+      }
+      const curUnits = samples[sampleIndex].units;
+      for (;; unitIndex++) {
+        if (unitIndex >= curUnits.length) {
+          break;
+        }
+        const curUnit = curUnits[unitIndex];
+        if (curUnit.data.length <= 48 || curUnit.type !== 1 && curUnit.type !== 5) {
+          continue;
+        }
+        this.decryptAvcSample(samples, sampleIndex, unitIndex, callback, curUnit);
+        if (!this.decrypter.isSync()) {
+          return;
+        }
+      }
+    }
+  }
+}
+
+class BaseVideoParser {
+  constructor() {
+    this.VideoSample = null;
+  }
+  createVideoSample(key, pts, dts) {
+    return {
+      key,
+      frame: false,
+      pts,
+      dts,
+      units: [],
+      length: 0
+    };
+  }
+  getLastNalUnit(samples) {
+    var _VideoSample;
+    let VideoSample = this.VideoSample;
+    let lastUnit;
+    // try to fallback to previous sample if current one is empty
+    if (!VideoSample || VideoSample.units.length === 0) {
+      VideoSample = samples[samples.length - 1];
+    }
+    if ((_VideoSample = VideoSample) != null && _VideoSample.units) {
+      const units = VideoSample.units;
+      lastUnit = units[units.length - 1];
+    }
+    return lastUnit;
+  }
+  pushAccessUnit(VideoSample, videoTrack) {
+    if (VideoSample.units.length && VideoSample.frame) {
+      // if sample does not have PTS/DTS, patch with last sample PTS/DTS
+      if (VideoSample.pts === undefined) {
+        const samples = videoTrack.samples;
+        const nbSamples = samples.length;
+        if (nbSamples) {
+          const lastSample = samples[nbSamples - 1];
+          VideoSample.pts = lastSample.pts;
+          VideoSample.dts = lastSample.dts;
+        } else {
+          // dropping samples, no timestamp found
+          videoTrack.dropped++;
+          return;
+        }
+      }
+      videoTrack.samples.push(VideoSample);
+    }
+  }
+  parseNALu(track, array, endOfSegment) {
+    const len = array.byteLength;
+    let state = track.naluState || 0;
+    const lastState = state;
+    const units = [];
+    let i = 0;
+    let value;
+    let overflow;
+    let unitType;
+    let lastUnitStart = -1;
+    let lastUnitType = 0;
+    // logger.log('PES:' + Hex.hexDump(array));
+
+    if (state === -1) {
+      // special use case where we found 3 or 4-byte start codes exactly at the end of previous PES packet
+      lastUnitStart = 0;
+      // NALu type is value read from offset 0
+      lastUnitType = this.getNALuType(array, 0);
+      state = 0;
+      i = 1;
+    }
+    while (i < len) {
+      value = array[i++];
+      // optimization. state 0 and 1 are the predominant case. let's handle them outside of the switch/case
+      if (!state) {
+        state = value ? 0 : 1;
+        continue;
+      }
+      if (state === 1) {
+        state = value ? 0 : 2;
+        continue;
+      }
+      // here we have state either equal to 2 or 3
+      if (!value) {
+        state = 3;
+      } else if (value === 1) {
+        overflow = i - state - 1;
+        if (lastUnitStart >= 0) {
+          const unit = {
+            data: array.subarray(lastUnitStart, overflow),
+            type: lastUnitType
+          };
+          // logger.log('pushing NALU, type/size:' + unit.type + '/' + unit.data.byteLength);
+          units.push(unit);
+        } else {
+          // lastUnitStart is undefined => this is the first start code found in this PES packet
+          // first check if start code delimiter is overlapping between 2 PES packets,
+          // ie it started in last packet (lastState not zero)
+          // and ended at the beginning of this PES packet (i <= 4 - lastState)
+          const lastUnit = this.getLastNalUnit(track.samples);
+          if (lastUnit) {
+            if (lastState && i <= 4 - lastState) {
+              // start delimiter overlapping between PES packets
+              // strip start delimiter bytes from the end of last NAL unit
+              // check if lastUnit had a state different from zero
+              if (lastUnit.state) {
+                // strip last bytes
+                lastUnit.data = lastUnit.data.subarray(0, lastUnit.data.byteLength - lastState);
+              }
+            }
+            // If NAL units are not starting right at the beginning of the PES packet, push preceding data into previous NAL unit.
+
+            if (overflow > 0) {
+              // logger.log('first NALU found with overflow:' + overflow);
+              lastUnit.data = appendUint8Array(lastUnit.data, array.subarray(0, overflow));
+              lastUnit.state = 0;
+            }
+          }
+        }
+        // check if we can read unit type
+        if (i < len) {
+          unitType = this.getNALuType(array, i);
+          // logger.log('find NALU @ offset:' + i + ',type:' + unitType);
+          lastUnitStart = i;
+          lastUnitType = unitType;
+          state = 0;
+        } else {
+          // not enough byte to read unit type. let's read it on next PES parsing
+          state = -1;
+        }
+      } else {
+        state = 0;
+      }
+    }
+    if (lastUnitStart >= 0 && state >= 0) {
+      const unit = {
+        data: array.subarray(lastUnitStart, len),
+        type: lastUnitType,
+        state: state
+      };
+      units.push(unit);
+      // logger.log('pushing NALU, type/size/state:' + unit.type + '/' + unit.data.byteLength + '/' + state);
+    }
+    // no NALu found
+    if (units.length === 0) {
+      // append pes.data to previous NAL unit
+      const lastUnit = this.getLastNalUnit(track.samples);
+      if (lastUnit) {
+        lastUnit.data = appendUint8Array(lastUnit.data, array);
+      }
+    }
+    track.naluState = state;
+    return units;
+  }
+}
+
+/**
+ * Parser for exponential Golomb codes, a variable-bitwidth number encoding scheme used by h264.
+ */
+
+class ExpGolomb {
+  constructor(data) {
+    this.data = void 0;
+    this.bytesAvailable = void 0;
+    this.word = void 0;
+    this.bitsAvailable = void 0;
+    this.data = data;
+    // the number of bytes left to examine in this.data
+    this.bytesAvailable = data.byteLength;
+    // the current word being examined
+    this.word = 0; // :uint
+    // the number of bits left to examine in the current word
+    this.bitsAvailable = 0; // :uint
+  }
+
+  // ():void
+  loadWord() {
+    const data = this.data;
+    const bytesAvailable = this.bytesAvailable;
+    const position = data.byteLength - bytesAvailable;
+    const workingBytes = new Uint8Array(4);
+    const availableBytes = Math.min(4, bytesAvailable);
+    if (availableBytes === 0) {
+      throw new Error('no bytes available');
+    }
+    workingBytes.set(data.subarray(position, position + availableBytes));
+    this.word = new DataView(workingBytes.buffer).getUint32(0);
+    // track the amount of this.data that has been processed
+    this.bitsAvailable = availableBytes * 8;
+    this.bytesAvailable -= availableBytes;
+  }
+
+  // (count:int):void
+  skipBits(count) {
+    let skipBytes; // :int
+    count = Math.min(count, this.bytesAvailable * 8 + this.bitsAvailable);
+    if (this.bitsAvailable > count) {
+      this.word <<= count;
+      this.bitsAvailable -= count;
+    } else {
+      count -= this.bitsAvailable;
+      skipBytes = count >> 3;
+      count -= skipBytes << 3;
+      this.bytesAvailable -= skipBytes;
+      this.loadWord();
+      this.word <<= count;
+      this.bitsAvailable -= count;
+    }
+  }
+
+  // (size:int):uint
+  readBits(size) {
+    let bits = Math.min(this.bitsAvailable, size); // :uint
+    const valu = this.word >>> 32 - bits; // :uint
+    if (size > 32) {
+      logger.error('Cannot read more than 32 bits at a time');
+    }
+    this.bitsAvailable -= bits;
+    if (this.bitsAvailable > 0) {
+      this.word <<= bits;
+    } else if (this.bytesAvailable > 0) {
+      this.loadWord();
+    } else {
+      throw new Error('no bits available');
+    }
+    bits = size - bits;
+    if (bits > 0 && this.bitsAvailable) {
+      return valu << bits | this.readBits(bits);
+    } else {
+      return valu;
+    }
+  }
+
+  // ():uint
+  skipLZ() {
+    let leadingZeroCount; // :uint
+    for (leadingZeroCount = 0; leadingZeroCount < this.bitsAvailable; ++leadingZeroCount) {
+      if ((this.word & 0x80000000 >>> leadingZeroCount) !== 0) {
+        // the first bit of working word is 1
+        this.word <<= leadingZeroCount;
+        this.bitsAvailable -= leadingZeroCount;
+        return leadingZeroCount;
+      }
+    }
+    // we exhausted word and still have not found a 1
+    this.loadWord();
+    return leadingZeroCount + this.skipLZ();
+  }
+
+  // ():void
+  skipUEG() {
+    this.skipBits(1 + this.skipLZ());
+  }
+
+  // ():void
+  skipEG() {
+    this.skipBits(1 + this.skipLZ());
+  }
+
+  // ():uint
+  readUEG() {
+    const clz = this.skipLZ(); // :uint
+    return this.readBits(clz + 1) - 1;
+  }
+
+  // ():int
+  readEG() {
+    const valu = this.readUEG(); // :int
+    if (0x01 & valu) {
+      // the number is odd if the low order bit is set
+      return 1 + valu >>> 1; // add 1 to make it even, and divide by 2
+    } else {
+      return -1 * (valu >>> 1); // divide by two then make it negative
+    }
+  }
+
+  // Some convenience functions
+  // :Boolean
+  readBoolean() {
+    return this.readBits(1) === 1;
+  }
+
+  // ():int
+  readUByte() {
+    return this.readBits(8);
+  }
+
+  // ():int
+  readUShort() {
+    return this.readBits(16);
+  }
+
+  // ():int
+  readUInt() {
+    return this.readBits(32);
+  }
+}
+
+class AvcVideoParser extends BaseVideoParser {
+  parsePES(track, textTrack, pes, endOfSegment) {
+    const units = this.parseNALu(track, pes.data, endOfSegment);
+    let VideoSample = this.VideoSample;
+    let push;
+    let spsfound = false;
+    // free pes.data to save up some memory
+    pes.data = null;
+
+    // if new NAL units found and last sample still there, let's push ...
+    // this helps parsing streams with missing AUD (only do this if AUD never found)
+    if (VideoSample && units.length && !track.audFound) {
+      this.pushAccessUnit(VideoSample, track);
+      VideoSample = this.VideoSample = this.createVideoSample(false, pes.pts, pes.dts);
+    }
+    units.forEach(unit => {
+      var _VideoSample2, _VideoSample3;
+      switch (unit.type) {
+        // NDR
+        case 1:
+          {
+            let iskey = false;
+            push = true;
+            const data = unit.data;
+            // only check slice type to detect KF in case SPS found in same packet (any keyframe is preceded by SPS ...)
+            if (spsfound && data.length > 4) {
+              // retrieve slice type by parsing beginning of NAL unit (follow H264 spec, slice_header definition) to detect keyframe embedded in NDR
+              const sliceType = this.readSliceType(data);
+              // 2 : I slice, 4 : SI slice, 7 : I slice, 9: SI slice
+              // SI slice : A slice that is coded using intra prediction only and using quantisation of the prediction samples.
+              // An SI slice can be coded such that its decoded samples can be constructed identically to an SP slice.
+              // I slice: A slice that is not an SI slice that is decoded using intra prediction only.
+              // if (sliceType === 2 || sliceType === 7) {
+              if (sliceType === 2 || sliceType === 4 || sliceType === 7 || sliceType === 9) {
+                iskey = true;
+              }
+            }
+            if (iskey) {
+              var _VideoSample;
+              // if we have non-keyframe data already, that cannot belong to the same frame as a keyframe, so force a push
+              if ((_VideoSample = VideoSample) != null && _VideoSample.frame && !VideoSample.key) {
+                this.pushAccessUnit(VideoSample, track);
+                VideoSample = this.VideoSample = null;
+              }
+            }
+            if (!VideoSample) {
+              VideoSample = this.VideoSample = this.createVideoSample(true, pes.pts, pes.dts);
+            }
+            VideoSample.frame = true;
+            VideoSample.key = iskey;
+            break;
+            // IDR
+          }
+        case 5:
+          push = true;
+          // handle PES not starting with AUD
+          // if we have frame data already, that cannot belong to the same frame, so force a push
+          if ((_VideoSample2 = VideoSample) != null && _VideoSample2.frame && !VideoSample.key) {
+            this.pushAccessUnit(VideoSample, track);
+            VideoSample = this.VideoSample = null;
+          }
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(true, pes.pts, pes.dts);
+          }
+          VideoSample.key = true;
+          VideoSample.frame = true;
+          break;
+        // SEI
+        case 6:
+          {
+            push = true;
+            parseSEIMessageFromNALu(unit.data, 1, pes.pts, textTrack.samples);
+            break;
+            // SPS
+          }
+        case 7:
+          {
+            var _track$pixelRatio, _track$pixelRatio2;
+            push = true;
+            spsfound = true;
+            const sps = unit.data;
+            const config = this.readSPS(sps);
+            if (!track.sps || track.width !== config.width || track.height !== config.height || ((_track$pixelRatio = track.pixelRatio) == null ? void 0 : _track$pixelRatio[0]) !== config.pixelRatio[0] || ((_track$pixelRatio2 = track.pixelRatio) == null ? void 0 : _track$pixelRatio2[1]) !== config.pixelRatio[1]) {
+              track.width = config.width;
+              track.height = config.height;
+              track.pixelRatio = config.pixelRatio;
+              track.sps = [sps];
+              const codecarray = sps.subarray(1, 4);
+              let codecstring = 'avc1.';
+              for (let i = 0; i < 3; i++) {
+                let h = codecarray[i].toString(16);
+                if (h.length < 2) {
+                  h = '0' + h;
+                }
+                codecstring += h;
+              }
+              track.codec = codecstring;
+            }
+            break;
+          }
+        // PPS
+        case 8:
+          push = true;
+          track.pps = [unit.data];
+          break;
+        // AUD
+        case 9:
+          push = true;
+          track.audFound = true;
+          if ((_VideoSample3 = VideoSample) != null && _VideoSample3.frame) {
+            this.pushAccessUnit(VideoSample, track);
+            VideoSample = null;
+          }
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(false, pes.pts, pes.dts);
+          }
+          break;
+        // Filler Data
+        case 12:
+          push = true;
+          break;
+        default:
+          push = false;
+          break;
+      }
+      if (VideoSample && push) {
+        const units = VideoSample.units;
+        units.push(unit);
+      }
+    });
+    // if last PES packet, push samples
+    if (endOfSegment && VideoSample) {
+      this.pushAccessUnit(VideoSample, track);
+      this.VideoSample = null;
+    }
+  }
+  getNALuType(data, offset) {
+    return data[offset] & 0x1f;
+  }
+  readSliceType(data) {
+    const eg = new ExpGolomb(data);
+    // skip NALu type
+    eg.readUByte();
+    // discard first_mb_in_slice
+    eg.readUEG();
+    // return slice_type
+    return eg.readUEG();
+  }
+
+  /**
+   * The scaling list is optionally transmitted as part of a sequence parameter
+   * set and is not relevant to transmuxing.
+   * @param count the number of entries in this scaling list
+   * @see Recommendation ITU-T H.264, Section 7.3.2.1.1.1
+   */
+  skipScalingList(count, reader) {
+    let lastScale = 8;
+    let nextScale = 8;
+    let deltaScale;
+    for (let j = 0; j < count; j++) {
+      if (nextScale !== 0) {
+        deltaScale = reader.readEG();
+        nextScale = (lastScale + deltaScale + 256) % 256;
+      }
+      lastScale = nextScale === 0 ? lastScale : nextScale;
+    }
+  }
+
+  /**
+   * Read a sequence parameter set and return some interesting video
+   * properties. A sequence parameter set is the H264 metadata that
+   * describes the properties of upcoming video frames.
+   * @returns an object with configuration parsed from the
+   * sequence parameter set, including the dimensions of the
+   * associated video frames.
+   */
+  readSPS(sps) {
+    const eg = new ExpGolomb(sps);
+    let frameCropLeftOffset = 0;
+    let frameCropRightOffset = 0;
+    let frameCropTopOffset = 0;
+    let frameCropBottomOffset = 0;
+    let numRefFramesInPicOrderCntCycle;
+    let scalingListCount;
+    let i;
+    const readUByte = eg.readUByte.bind(eg);
+    const readBits = eg.readBits.bind(eg);
+    const readUEG = eg.readUEG.bind(eg);
+    const readBoolean = eg.readBoolean.bind(eg);
+    const skipBits = eg.skipBits.bind(eg);
+    const skipEG = eg.skipEG.bind(eg);
+    const skipUEG = eg.skipUEG.bind(eg);
+    const skipScalingList = this.skipScalingList.bind(this);
+    readUByte();
+    const profileIdc = readUByte(); // profile_idc
+    readBits(5); // profileCompat constraint_set[0-4]_flag, u(5)
+    skipBits(3); // reserved_zero_3bits u(3),
+    readUByte(); // level_idc u(8)
+    skipUEG(); // seq_parameter_set_id
+    // some profiles have more optional data we don't need
+    if (profileIdc === 100 || profileIdc === 110 || profileIdc === 122 || profileIdc === 244 || profileIdc === 44 || profileIdc === 83 || profileIdc === 86 || profileIdc === 118 || profileIdc === 128) {
+      const chromaFormatIdc = readUEG();
+      if (chromaFormatIdc === 3) {
+        skipBits(1);
+      } // separate_colour_plane_flag
+
+      skipUEG(); // bit_depth_luma_minus8
+      skipUEG(); // bit_depth_chroma_minus8
+      skipBits(1); // qpprime_y_zero_transform_bypass_flag
+      if (readBoolean()) {
+        // seq_scaling_matrix_present_flag
+        scalingListCount = chromaFormatIdc !== 3 ? 8 : 12;
+        for (i = 0; i < scalingListCount; i++) {
+          if (readBoolean()) {
+            // seq_scaling_list_present_flag[ i ]
+            if (i < 6) {
+              skipScalingList(16, eg);
+            } else {
+              skipScalingList(64, eg);
+            }
+          }
+        }
+      }
+    }
+    skipUEG(); // log2_max_frame_num_minus4
+    const picOrderCntType = readUEG();
+    if (picOrderCntType === 0) {
+      readUEG(); // log2_max_pic_order_cnt_lsb_minus4
+    } else if (picOrderCntType === 1) {
+      skipBits(1); // delta_pic_order_always_zero_flag
+      skipEG(); // offset_for_non_ref_pic
+      skipEG(); // offset_for_top_to_bottom_field
+      numRefFramesInPicOrderCntCycle = readUEG();
+      for (i = 0; i < numRefFramesInPicOrderCntCycle; i++) {
+        skipEG();
+      } // offset_for_ref_frame[ i ]
+    }
+    skipUEG(); // max_num_ref_frames
+    skipBits(1); // gaps_in_frame_num_value_allowed_flag
+    const picWidthInMbsMinus1 = readUEG();
+    const picHeightInMapUnitsMinus1 = readUEG();
+    const frameMbsOnlyFlag = readBits(1);
+    if (frameMbsOnlyFlag === 0) {
+      skipBits(1);
+    } // mb_adaptive_frame_field_flag
+
+    skipBits(1); // direct_8x8_inference_flag
+    if (readBoolean()) {
+      // frame_cropping_flag
+      frameCropLeftOffset = readUEG();
+      frameCropRightOffset = readUEG();
+      frameCropTopOffset = readUEG();
+      frameCropBottomOffset = readUEG();
+    }
+    let pixelRatio = [1, 1];
+    if (readBoolean()) {
+      // vui_parameters_present_flag
+      if (readBoolean()) {
+        // aspect_ratio_info_present_flag
+        const aspectRatioIdc = readUByte();
+        switch (aspectRatioIdc) {
+          case 1:
+            pixelRatio = [1, 1];
+            break;
+          case 2:
+            pixelRatio = [12, 11];
+            break;
+          case 3:
+            pixelRatio = [10, 11];
+            break;
+          case 4:
+            pixelRatio = [16, 11];
+            break;
+          case 5:
+            pixelRatio = [40, 33];
+            break;
+          case 6:
+            pixelRatio = [24, 11];
+            break;
+          case 7:
+            pixelRatio = [20, 11];
+            break;
+          case 8:
+            pixelRatio = [32, 11];
+            break;
+          case 9:
+            pixelRatio = [80, 33];
+            break;
+          case 10:
+            pixelRatio = [18, 11];
+            break;
+          case 11:
+            pixelRatio = [15, 11];
+            break;
+          case 12:
+            pixelRatio = [64, 33];
+            break;
+          case 13:
+            pixelRatio = [160, 99];
+            break;
+          case 14:
+            pixelRatio = [4, 3];
+            break;
+          case 15:
+            pixelRatio = [3, 2];
+            break;
+          case 16:
+            pixelRatio = [2, 1];
+            break;
+          case 255:
+            {
+              pixelRatio = [readUByte() << 8 | readUByte(), readUByte() << 8 | readUByte()];
+              break;
+            }
+        }
+      }
+    }
+    return {
+      width: Math.ceil((picWidthInMbsMinus1 + 1) * 16 - frameCropLeftOffset * 2 - frameCropRightOffset * 2),
+      height: (2 - frameMbsOnlyFlag) * (picHeightInMapUnitsMinus1 + 1) * 16 - (frameMbsOnlyFlag ? 2 : 4) * (frameCropTopOffset + frameCropBottomOffset),
+      pixelRatio: pixelRatio
+    };
+  }
+}
+
+class HevcVideoParser extends BaseVideoParser {
+  constructor(...args) {
+    super(...args);
+    this.initVPS = null;
+  }
+  parsePES(track, textTrack, pes, endOfSegment) {
+    const units = this.parseNALu(track, pes.data, endOfSegment);
+    let VideoSample = this.VideoSample;
+    let push;
+    let spsfound = false;
+    // free pes.data to save up some memory
+    pes.data = null;
+
+    // if new NAL units found and last sample still there, let's push ...
+    // this helps parsing streams with missing AUD (only do this if AUD never found)
+    if (VideoSample && units.length && !track.audFound) {
+      this.pushAccessUnit(VideoSample, track);
+      VideoSample = this.VideoSample = this.createVideoSample(false, pes.pts, pes.dts);
+    }
+    units.forEach(unit => {
+      var _VideoSample2, _VideoSample3;
+      switch (unit.type) {
+        // NON-IDR, NON RANDOM ACCESS SLICE
+        case 0:
+        case 1:
+        case 2:
+        case 3:
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+        case 9:
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(false, pes.pts, pes.dts);
+          }
+          VideoSample.frame = true;
+          push = true;
+          break;
+
+        // CRA, BLA (random access picture)
+        case 16:
+        case 17:
+        case 18:
+        case 21:
+          push = true;
+          if (spsfound) {
+            var _VideoSample;
+            // handle PES not starting with AUD
+            // if we have frame data already, that cannot belong to the same frame, so force a push
+            if ((_VideoSample = VideoSample) != null && _VideoSample.frame && !VideoSample.key) {
+              this.pushAccessUnit(VideoSample, track);
+              VideoSample = this.VideoSample = null;
+            }
+          }
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(true, pes.pts, pes.dts);
+          }
+          VideoSample.key = true;
+          VideoSample.frame = true;
+          break;
+
+        // IDR
+        case 19:
+        case 20:
+          push = true;
+          // handle PES not starting with AUD
+          // if we have frame data already, that cannot belong to the same frame, so force a push
+          if ((_VideoSample2 = VideoSample) != null && _VideoSample2.frame && !VideoSample.key) {
+            this.pushAccessUnit(VideoSample, track);
+            VideoSample = this.VideoSample = null;
+          }
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(true, pes.pts, pes.dts);
+          }
+          VideoSample.key = true;
+          VideoSample.frame = true;
+          break;
+
+        // SEI
+        case 39:
+          push = true;
+          parseSEIMessageFromNALu(unit.data, 2,
+          // NALu header size
+          pes.pts, textTrack.samples);
+          break;
+
+        // VPS
+        case 32:
+          push = true;
+          if (!track.vps) {
+            if (typeof track.params !== 'object') {
+              track.params = {};
+            }
+            track.params = _extends(track.params, this.readVPS(unit.data));
+            this.initVPS = unit.data;
+          }
+          track.vps = [unit.data];
+          break;
+
+        // SPS
+        case 33:
+          push = true;
+          spsfound = true;
+          if (track.vps !== undefined && track.vps[0] !== this.initVPS && track.sps !== undefined && !this.matchSPS(track.sps[0], unit.data)) {
+            this.initVPS = track.vps[0];
+            track.sps = track.pps = undefined;
+          }
+          if (!track.sps) {
+            const config = this.readSPS(unit.data);
+            track.width = config.width;
+            track.height = config.height;
+            track.pixelRatio = config.pixelRatio;
+            track.codec = config.codecString;
+            track.sps = [];
+            if (typeof track.params !== 'object') {
+              track.params = {};
+            }
+            for (const prop in config.params) {
+              track.params[prop] = config.params[prop];
+            }
+          }
+          this.pushParameterSet(track.sps, unit.data, track.vps);
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(true, pes.pts, pes.dts);
+          }
+          VideoSample.key = true;
+          break;
+
+        // PPS
+        case 34:
+          push = true;
+          if (typeof track.params === 'object') {
+            if (!track.pps) {
+              track.pps = [];
+              const config = this.readPPS(unit.data);
+              for (const prop in config) {
+                track.params[prop] = config[prop];
+              }
+            }
+            this.pushParameterSet(track.pps, unit.data, track.vps);
+          }
+          break;
+
+        // ACCESS UNIT DELIMITER
+        case 35:
+          push = true;
+          track.audFound = true;
+          if ((_VideoSample3 = VideoSample) != null && _VideoSample3.frame) {
+            this.pushAccessUnit(VideoSample, track);
+            VideoSample = null;
+          }
+          if (!VideoSample) {
+            VideoSample = this.VideoSample = this.createVideoSample(false, pes.pts, pes.dts);
+          }
+          break;
+        default:
+          push = false;
+          break;
+      }
+      if (VideoSample && push) {
+        const units = VideoSample.units;
+        units.push(unit);
+      }
+    });
+    // if last PES packet, push samples
+    if (endOfSegment && VideoSample) {
+      this.pushAccessUnit(VideoSample, track);
+      this.VideoSample = null;
+    }
+  }
+  pushParameterSet(parameterSets, data, vps) {
+    if (vps && vps[0] === this.initVPS || !vps && !parameterSets.length) {
+      parameterSets.push(data);
+    }
+  }
+  getNALuType(data, offset) {
+    return (data[offset] & 0x7e) >>> 1;
+  }
+  ebsp2rbsp(arr) {
+    const dst = new Uint8Array(arr.byteLength);
+    let dstIdx = 0;
+    for (let i = 0; i < arr.byteLength; i++) {
+      if (i >= 2) {
+        // Unescape: Skip 0x03 after 00 00
+        if (arr[i] === 0x03 && arr[i - 1] === 0x00 && arr[i - 2] === 0x00) {
+          continue;
+        }
+      }
+      dst[dstIdx] = arr[i];
+      dstIdx++;
+    }
+    return new Uint8Array(dst.buffer, 0, dstIdx);
+  }
+  pushAccessUnit(VideoSample, videoTrack) {
+    super.pushAccessUnit(VideoSample, videoTrack);
+    if (this.initVPS) {
+      this.initVPS = null; // null initVPS to prevent possible track's sps/pps growth until next VPS
+    }
+  }
+  readVPS(vps) {
+    const eg = new ExpGolomb(vps);
+    // remove header
+    eg.readUByte();
+    eg.readUByte();
+    eg.readBits(4); // video_parameter_set_id
+    eg.skipBits(2);
+    eg.readBits(6); // max_layers_minus1
+    const max_sub_layers_minus1 = eg.readBits(3);
+    const temporal_id_nesting_flag = eg.readBoolean();
+    // ...vui fps can be here, but empty fps value is not critical for metadata
+
+    return {
+      numTemporalLayers: max_sub_layers_minus1 + 1,
+      temporalIdNested: temporal_id_nesting_flag
+    };
+  }
+  readSPS(sps) {
+    const eg = new ExpGolomb(this.ebsp2rbsp(sps));
+    eg.readUByte();
+    eg.readUByte();
+    eg.readBits(4); //video_parameter_set_id
+    const max_sub_layers_minus1 = eg.readBits(3);
+    eg.readBoolean(); // temporal_id_nesting_flag
+
+    // profile_tier_level
+    const general_profile_space = eg.readBits(2);
+    const general_tier_flag = eg.readBoolean();
+    const general_profile_idc = eg.readBits(5);
+    const general_profile_compatibility_flags_1 = eg.readUByte();
+    const general_profile_compatibility_flags_2 = eg.readUByte();
+    const general_profile_compatibility_flags_3 = eg.readUByte();
+    const general_profile_compatibility_flags_4 = eg.readUByte();
+    const general_constraint_indicator_flags_1 = eg.readUByte();
+    const general_constraint_indicator_flags_2 = eg.readUByte();
+    const general_constraint_indicator_flags_3 = eg.readUByte();
+    const general_constraint_indicator_flags_4 = eg.readUByte();
+    const general_constraint_indicator_flags_5 = eg.readUByte();
+    const general_constraint_indicator_flags_6 = eg.readUByte();
+    const general_level_idc = eg.readUByte();
+    const sub_layer_profile_present_flags = [];
+    const sub_layer_level_present_flags = [];
+    for (let i = 0; i < max_sub_layers_minus1; i++) {
+      sub_layer_profile_present_flags.push(eg.readBoolean());
+      sub_layer_level_present_flags.push(eg.readBoolean());
+    }
+    if (max_sub_layers_minus1 > 0) {
+      for (let i = max_sub_layers_minus1; i < 8; i++) {
+        eg.readBits(2);
+      }
+    }
+    for (let i = 0; i < max_sub_layers_minus1; i++) {
+      if (sub_layer_profile_present_flags[i]) {
+        eg.readUByte(); // sub_layer_profile_space, sub_layer_tier_flag, sub_layer_profile_idc
+        eg.readUByte();
+        eg.readUByte();
+        eg.readUByte();
+        eg.readUByte(); // sub_layer_profile_compatibility_flag
+        eg.readUByte();
+        eg.readUByte();
+        eg.readUByte();
+        eg.readUByte();
+        eg.readUByte();
+        eg.readUByte();
+      }
+      if (sub_layer_level_present_flags[i]) {
+        eg.readUByte();
+      }
+    }
+    eg.readUEG(); // seq_parameter_set_id
+    const chroma_format_idc = eg.readUEG();
+    if (chroma_format_idc == 3) {
+      eg.skipBits(1); //separate_colour_plane_flag
+    }
+    const pic_width_in_luma_samples = eg.readUEG();
+    const pic_height_in_luma_samples = eg.readUEG();
+    const conformance_window_flag = eg.readBoolean();
+    let pic_left_offset = 0,
+      pic_right_offset = 0,
+      pic_top_offset = 0,
+      pic_bottom_offset = 0;
+    if (conformance_window_flag) {
+      pic_left_offset += eg.readUEG();
+      pic_right_offset += eg.readUEG();
+      pic_top_offset += eg.readUEG();
+      pic_bottom_offset += eg.readUEG();
+    }
+    const bit_depth_luma_minus8 = eg.readUEG();
+    const bit_depth_chroma_minus8 = eg.readUEG();
+    const log2_max_pic_order_cnt_lsb_minus4 = eg.readUEG();
+    const sub_layer_ordering_info_present_flag = eg.readBoolean();
+    for (let i = sub_layer_ordering_info_present_flag ? 0 : max_sub_layers_minus1; i <= max_sub_layers_minus1; i++) {
+      eg.skipUEG(); // max_dec_pic_buffering_minus1[i]
+      eg.skipUEG(); // max_num_reorder_pics[i]
+      eg.skipUEG(); // max_latency_increase_plus1[i]
+    }
+    eg.skipUEG(); // log2_min_luma_coding_block_size_minus3
+    eg.skipUEG(); // log2_diff_max_min_luma_coding_block_size
+    eg.skipUEG(); // log2_min_transform_block_size_minus2
+    eg.skipUEG(); // log2_diff_max_min_transform_block_size
+    eg.skipUEG(); // max_transform_hierarchy_depth_inter
+    eg.skipUEG(); // max_transform_hierarchy_depth_intra
+    const scaling_list_enabled_flag = eg.readBoolean();
+    if (scaling_list_enabled_flag) {
+      const sps_scaling_list_data_present_flag = eg.readBoolean();
+      if (sps_scaling_list_data_present_flag) {
+        for (let sizeId = 0; sizeId < 4; sizeId++) {
+          for (let matrixId = 0; matrixId < (sizeId === 3 ? 2 : 6); matrixId++) {
+            const scaling_list_pred_mode_flag = eg.readBoolean();
+            if (!scaling_list_pred_mode_flag) {
+              eg.readUEG(); // scaling_list_pred_matrix_id_delta
+            } else {
+              const coefNum = Math.min(64, 1 << 4 + (sizeId << 1));
+              if (sizeId > 1) {
+                eg.readEG();
+              }
+              for (let i = 0; i < coefNum; i++) {
+                eg.readEG();
+              }
+            }
+          }
+        }
+      }
+    }
+    eg.readBoolean(); // amp_enabled_flag
+    eg.readBoolean(); // sample_adaptive_offset_enabled_flag
+    const pcm_enabled_flag = eg.readBoolean();
+    if (pcm_enabled_flag) {
+      eg.readUByte();
+      eg.skipUEG();
+      eg.skipUEG();
+      eg.readBoolean();
+    }
+    const num_short_term_ref_pic_sets = eg.readUEG();
+    let num_delta_pocs = 0;
+    for (let i = 0; i < num_short_term_ref_pic_sets; i++) {
+      let inter_ref_pic_set_prediction_flag = false;
+      if (i !== 0) {
+        inter_ref_pic_set_prediction_flag = eg.readBoolean();
+      }
+      if (inter_ref_pic_set_prediction_flag) {
+        if (i === num_short_term_ref_pic_sets) {
+          eg.readUEG();
+        }
+        eg.readBoolean();
+        eg.readUEG();
+        let next_num_delta_pocs = 0;
+        for (let j = 0; j <= num_delta_pocs; j++) {
+          const used_by_curr_pic_flag = eg.readBoolean();
+          let use_delta_flag = false;
+          if (!used_by_curr_pic_flag) {
+            use_delta_flag = eg.readBoolean();
+          }
+          if (used_by_curr_pic_flag || use_delta_flag) {
+            next_num_delta_pocs++;
+          }
+        }
+        num_delta_pocs = next_num_delta_pocs;
+      } else {
+        const num_negative_pics = eg.readUEG();
+        const num_positive_pics = eg.readUEG();
+        num_delta_pocs = num_negative_pics + num_positive_pics;
+        for (let j = 0; j < num_negative_pics; j++) {
+          eg.readUEG();
+          eg.readBoolean();
+        }
+        for (let j = 0; j < num_positive_pics; j++) {
+          eg.readUEG();
+          eg.readBoolean();
+        }
+      }
+    }
+    const long_term_ref_pics_present_flag = eg.readBoolean();
+    if (long_term_ref_pics_present_flag) {
+      const num_long_term_ref_pics_sps = eg.readUEG();
+      for (let i = 0; i < num_long_term_ref_pics_sps; i++) {
+        for (let j = 0; j < log2_max_pic_order_cnt_lsb_minus4 + 4; j++) {
+          eg.readBits(1);
+        }
+        eg.readBits(1);
+      }
+    }
+    let min_spatial_segmentation_idc = 0;
+    let sar_width = 1,
+      sar_height = 1;
+    let fps_fixed = true,
+      fps_den = 1,
+      fps_num = 0;
+    eg.readBoolean(); // sps_temporal_mvp_enabled_flag
+    eg.readBoolean(); // strong_intra_smoothing_enabled_flag
+    let default_display_window_flag = false;
+    const vui_parameters_present_flag = eg.readBoolean();
+    if (vui_parameters_present_flag) {
+      const aspect_ratio_info_present_flag = eg.readBoolean();
+      if (aspect_ratio_info_present_flag) {
+        const aspect_ratio_idc = eg.readUByte();
+        const sar_width_table = [1, 12, 10, 16, 40, 24, 20, 32, 80, 18, 15, 64, 160, 4, 3, 2];
+        const sar_height_table = [1, 11, 11, 11, 33, 11, 11, 11, 33, 11, 11, 33, 99, 3, 2, 1];
+        if (aspect_ratio_idc > 0 && aspect_ratio_idc < 16) {
+          sar_width = sar_width_table[aspect_ratio_idc - 1];
+          sar_height = sar_height_table[aspect_ratio_idc - 1];
+        } else if (aspect_ratio_idc === 255) {
+          sar_width = eg.readBits(16);
+          sar_height = eg.readBits(16);
+        }
+      }
+      const overscan_info_present_flag = eg.readBoolean();
+      if (overscan_info_present_flag) {
+        eg.readBoolean();
+      }
+      const video_signal_type_present_flag = eg.readBoolean();
+      if (video_signal_type_present_flag) {
+        eg.readBits(3);
+        eg.readBoolean();
+        const colour_description_present_flag = eg.readBoolean();
+        if (colour_description_present_flag) {
+          eg.readUByte();
+          eg.readUByte();
+          eg.readUByte();
+        }
+      }
+      const chroma_loc_info_present_flag = eg.readBoolean();
+      if (chroma_loc_info_present_flag) {
+        eg.readUEG();
+        eg.readUEG();
+      }
+      eg.readBoolean(); // neutral_chroma_indication_flag
+      eg.readBoolean(); // field_seq_flag
+      eg.readBoolean(); // frame_field_info_present_flag
+      default_display_window_flag = eg.readBoolean();
+      if (default_display_window_flag) {
+        eg.skipUEG();
+        eg.skipUEG();
+        eg.skipUEG();
+        eg.skipUEG();
+      }
+      const vui_timing_info_present_flag = eg.readBoolean();
+      if (vui_timing_info_present_flag) {
+        fps_den = eg.readBits(32);
+        fps_num = eg.readBits(32);
+        const vui_poc_proportional_to_timing_flag = eg.readBoolean();
+        if (vui_poc_proportional_to_timing_flag) {
+          eg.readUEG();
+        }
+        const vui_hrd_parameters_present_flag = eg.readBoolean();
+        if (vui_hrd_parameters_present_flag) {
+          //const commonInfPresentFlag = true;
+          //if (commonInfPresentFlag) {
+          const nal_hrd_parameters_present_flag = eg.readBoolean();
+          const vcl_hrd_parameters_present_flag = eg.readBoolean();
+          let sub_pic_hrd_params_present_flag = false;
+          if (nal_hrd_parameters_present_flag || vcl_hrd_parameters_present_flag) {
+            sub_pic_hrd_params_present_flag = eg.readBoolean();
+            if (sub_pic_hrd_params_present_flag) {
+              eg.readUByte();
+              eg.readBits(5);
+              eg.readBoolean();
+              eg.readBits(5);
+            }
+            eg.readBits(4); // bit_rate_scale
+            eg.readBits(4); // cpb_size_scale
+            if (sub_pic_hrd_params_present_flag) {
+              eg.readBits(4);
+            }
+            eg.readBits(5);
+            eg.readBits(5);
+            eg.readBits(5);
+          }
+          //}
+          for (let i = 0; i <= max_sub_layers_minus1; i++) {
+            fps_fixed = eg.readBoolean(); // fixed_pic_rate_general_flag
+            const fixed_pic_rate_within_cvs_flag = fps_fixed || eg.readBoolean();
+            let low_delay_hrd_flag = false;
+            if (fixed_pic_rate_within_cvs_flag) {
+              eg.readEG();
+            } else {
+              low_delay_hrd_flag = eg.readBoolean();
+            }
+            const cpb_cnt = low_delay_hrd_flag ? 1 : eg.readUEG() + 1;
+            if (nal_hrd_parameters_present_flag) {
+              for (let j = 0; j < cpb_cnt; j++) {
+                eg.readUEG();
+                eg.readUEG();
+                if (sub_pic_hrd_params_present_flag) {
+                  eg.readUEG();
+                  eg.readUEG();
+                }
+                eg.skipBits(1);
+              }
+            }
+            if (vcl_hrd_parameters_present_flag) {
+              for (let j = 0; j < cpb_cnt; j++) {
+                eg.readUEG();
+                eg.readUEG();
+                if (sub_pic_hrd_params_present_flag) {
+                  eg.readUEG();
+                  eg.readUEG();
+                }
+                eg.skipBits(1);
+              }
+            }
+          }
+        }
+      }
+      const bitstream_restriction_flag = eg.readBoolean();
+      if (bitstream_restriction_flag) {
+        eg.readBoolean(); // tiles_fixed_structure_flag
+        eg.readBoolean(); // motion_vectors_over_pic_boundaries_flag
+        eg.readBoolean(); // restricted_ref_pic_lists_flag
+        min_spatial_segmentation_idc = eg.readUEG();
+      }
+    }
+    let width = pic_width_in_luma_samples,
+      height = pic_height_in_luma_samples;
+    if (conformance_window_flag) {
+      let chroma_scale_w = 1,
+        chroma_scale_h = 1;
+      if (chroma_format_idc === 1) {
+        // YUV 420
+        chroma_scale_w = chroma_scale_h = 2;
+      } else if (chroma_format_idc == 2) {
+        // YUV 422
+        chroma_scale_w = 2;
+      }
+      width = pic_width_in_luma_samples - chroma_scale_w * pic_right_offset - chroma_scale_w * pic_left_offset;
+      height = pic_height_in_luma_samples - chroma_scale_h * pic_bottom_offset - chroma_scale_h * pic_top_offset;
+    }
+    const profile_space_string = general_profile_space ? ['A', 'B', 'C'][general_profile_space] : '';
+    const profile_compatibility_buf = general_profile_compatibility_flags_1 << 24 | general_profile_compatibility_flags_2 << 16 | general_profile_compatibility_flags_3 << 8 | general_profile_compatibility_flags_4;
+    let profile_compatibility_rev = 0;
+    for (let i = 0; i < 32; i++) {
+      profile_compatibility_rev = (profile_compatibility_rev | (profile_compatibility_buf >> i & 1) << 31 - i) >>> 0; // reverse bit position (and cast as UInt32)
+    }
+    let profile_compatibility_flags_string = profile_compatibility_rev.toString(16);
+    if (general_profile_idc === 1 && profile_compatibility_flags_string === '2') {
+      profile_compatibility_flags_string = '6';
+    }
+    const tier_flag_string = general_tier_flag ? 'H' : 'L';
+    return {
+      codecString: `hvc1.${profile_space_string}${general_profile_idc}.${profile_compatibility_flags_string}.${tier_flag_string}${general_level_idc}.B0`,
+      params: {
+        general_tier_flag,
+        general_profile_idc,
+        general_profile_space,
+        general_profile_compatibility_flags: [general_profile_compatibility_flags_1, general_profile_compatibility_flags_2, general_profile_compatibility_flags_3, general_profile_compatibility_flags_4],
+        general_constraint_indicator_flags: [general_constraint_indicator_flags_1, general_constraint_indicator_flags_2, general_constraint_indicator_flags_3, general_constraint_indicator_flags_4, general_constraint_indicator_flags_5, general_constraint_indicator_flags_6],
+        general_level_idc,
+        bit_depth: bit_depth_luma_minus8 + 8,
+        bit_depth_luma_minus8,
+        bit_depth_chroma_minus8,
+        min_spatial_segmentation_idc,
+        chroma_format_idc: chroma_format_idc,
+        frame_rate: {
+          fixed: fps_fixed,
+          fps: fps_num / fps_den
+        }
+      },
+      width,
+      height,
+      pixelRatio: [sar_width, sar_height]
+    };
+  }
+  readPPS(pps) {
+    const eg = new ExpGolomb(this.ebsp2rbsp(pps));
+    eg.readUByte();
+    eg.readUByte();
+    eg.skipUEG(); // pic_parameter_set_id
+    eg.skipUEG(); // seq_parameter_set_id
+    eg.skipBits(2); // dependent_slice_segments_enabled_flag, output_flag_present_flag
+    eg.skipBits(3); // num_extra_slice_header_bits
+    eg.skipBits(2); // sign_data_hiding_enabled_flag, cabac_init_present_flag
+    eg.skipUEG();
+    eg.skipUEG();
+    eg.skipEG(); // init_qp_minus26
+    eg.skipBits(2); // constrained_intra_pred_flag, transform_skip_enabled_flag
+    const cu_qp_delta_enabled_flag = eg.readBoolean();
+    if (cu_qp_delta_enabled_flag) {
+      eg.skipUEG();
+    }
+    eg.skipEG(); // cb_qp_offset
+    eg.skipEG(); // cr_qp_offset
+    eg.skipBits(4); // pps_slice_chroma_qp_offsets_present_flag, weighted_pred_flag, weighted_bipred_flag, transquant_bypass_enabled_flag
+    const tiles_enabled_flag = eg.readBoolean();
+    const entropy_coding_sync_enabled_flag = eg.readBoolean();
+    let parallelismType = 1; // slice-based parallel decoding
+    if (entropy_coding_sync_enabled_flag && tiles_enabled_flag) {
+      parallelismType = 0; // mixed-type parallel decoding
+    } else if (entropy_coding_sync_enabled_flag) {
+      parallelismType = 3; // wavefront-based parallel decoding
+    } else if (tiles_enabled_flag) {
+      parallelismType = 2; // tile-based parallel decoding
+    }
+    return {
+      parallelismType
+    };
+  }
+  matchSPS(sps1, sps2) {
+    // compare without headers and VPS related params
+    return String.fromCharCode.apply(null, sps1).substr(3) === String.fromCharCode.apply(null, sps2).substr(3);
+  }
+}
+
+const PACKET_LENGTH = 188;
+class TSDemuxer {
+  constructor(observer, config, typeSupported, logger) {
+    this.logger = void 0;
+    this.observer = void 0;
+    this.config = void 0;
+    this.typeSupported = void 0;
+    this.sampleAes = null;
+    this.pmtParsed = false;
+    this.audioCodec = void 0;
+    this.videoCodec = void 0;
+    this._pmtId = -1;
+    this._videoTrack = void 0;
+    this._audioTrack = void 0;
+    this._id3Track = void 0;
+    this._txtTrack = void 0;
+    this.aacOverFlow = null;
+    this.remainderData = null;
+    this.videoParser = void 0;
+    this.observer = observer;
+    this.config = config;
+    this.typeSupported = typeSupported;
+    this.logger = logger;
+    this.videoParser = null;
+  }
+  static probe(data, logger) {
+    const syncOffset = TSDemuxer.syncOffset(data);
+    if (syncOffset > 0) {
+      logger.warn(`MPEG2-TS detected but first sync word found @ offset ${syncOffset}`);
+    }
+    return syncOffset !== -1;
+  }
+  static syncOffset(data) {
+    const length = data.length;
+    let scanwindow = Math.min(PACKET_LENGTH * 5, length - PACKET_LENGTH) + 1;
+    let i = 0;
+    while (i < scanwindow) {
+      // a TS init segment should contain at least 2 TS packets: PAT and PMT, each starting with 0x47
+      let foundPat = false;
+      let packetStart = -1;
+      let tsPackets = 0;
+      for (let j = i; j < length; j += PACKET_LENGTH) {
+        if (data[j] === 0x47 && (length - j === PACKET_LENGTH || data[j + PACKET_LENGTH] === 0x47)) {
+          tsPackets++;
+          if (packetStart === -1) {
+            packetStart = j;
+            // First sync word found at offset, increase scan length (#5251)
+            if (packetStart !== 0) {
+              scanwindow = Math.min(packetStart + PACKET_LENGTH * 99, data.length - PACKET_LENGTH) + 1;
+            }
+          }
+          if (!foundPat) {
+            foundPat = parsePID(data, j) === 0;
+          }
+          // Sync word found at 0 with 3 packets, or found at offset least 2 packets up to scanwindow (#5501)
+          if (foundPat && tsPackets > 1 && (packetStart === 0 && tsPackets > 2 || j + PACKET_LENGTH > scanwindow)) {
+            return packetStart;
+          }
+        } else if (tsPackets) {
+          // Exit if sync word found, but does not contain contiguous packets
+          return -1;
+        } else {
+          break;
+        }
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  /**
+   * Creates a track model internal to demuxer used to drive remuxing input
+   */
+  static createTrack(type, duration) {
+    return {
+      container: type === 'video' || type === 'audio' ? 'video/mp2t' : undefined,
+      type,
+      id: RemuxerTrackIdConfig[type],
+      pid: -1,
+      inputTimeScale: 90000,
+      sequenceNumber: 0,
+      samples: [],
+      dropped: 0,
+      duration: type === 'audio' ? duration : undefined
+    };
+  }
+
+  /**
+   * Initializes a new init segment on the demuxer/remuxer interface. Needed for discontinuities/track-switches (or at stream start)
+   * Resets all internal track instances of the demuxer.
+   */
+  resetInitSegment(initSegment, audioCodec, videoCodec, trackDuration) {
+    this.pmtParsed = false;
+    this._pmtId = -1;
+    this._videoTrack = TSDemuxer.createTrack('video');
+    this._videoTrack.duration = trackDuration;
+    this._audioTrack = TSDemuxer.createTrack('audio', trackDuration);
+    this._id3Track = TSDemuxer.createTrack('id3');
+    this._txtTrack = TSDemuxer.createTrack('text');
+    this._audioTrack.segmentCodec = 'aac';
+
+    // flush any partial content
+    this.videoParser = null;
+    this.aacOverFlow = null;
+    this.remainderData = null;
+    this.audioCodec = audioCodec;
+    this.videoCodec = videoCodec;
+  }
+  resetTimeStamp() {}
+  resetContiguity() {
+    const {
+      _audioTrack,
+      _videoTrack,
+      _id3Track
+    } = this;
+    if (_audioTrack) {
+      _audioTrack.pesData = null;
+    }
+    if (_videoTrack) {
+      _videoTrack.pesData = null;
+    }
+    if (_id3Track) {
+      _id3Track.pesData = null;
+    }
+    this.aacOverFlow = null;
+    this.remainderData = null;
+  }
+  demux(data, timeOffset, isSampleAes = false, flush = false) {
+    if (!isSampleAes) {
+      this.sampleAes = null;
+    }
+    let pes;
+    const videoTrack = this._videoTrack;
+    const audioTrack = this._audioTrack;
+    const id3Track = this._id3Track;
+    const textTrack = this._txtTrack;
+    let videoPid = videoTrack.pid;
+    let videoData = videoTrack.pesData;
+    let audioPid = audioTrack.pid;
+    let id3Pid = id3Track.pid;
+    let audioData = audioTrack.pesData;
+    let id3Data = id3Track.pesData;
+    let unknownPID = null;
+    let pmtParsed = this.pmtParsed;
+    let pmtId = this._pmtId;
+    let len = data.length;
+    if (this.remainderData) {
+      data = appendUint8Array(this.remainderData, data);
+      len = data.length;
+      this.remainderData = null;
+    }
+    if (len < PACKET_LENGTH && !flush) {
+      this.remainderData = data;
+      return {
+        audioTrack,
+        videoTrack,
+        id3Track,
+        textTrack
+      };
+    }
+    const syncOffset = Math.max(0, TSDemuxer.syncOffset(data));
+    len -= (len - syncOffset) % PACKET_LENGTH;
+    if (len < data.byteLength && !flush) {
+      this.remainderData = new Uint8Array(data.buffer, len, data.buffer.byteLength - len);
+    }
+
+    // loop through TS packets
+    let tsPacketErrors = 0;
+    for (let start = syncOffset; start < len; start += PACKET_LENGTH) {
+      if (data[start] === 0x47) {
+        const stt = !!(data[start + 1] & 0x40);
+        const pid = parsePID(data, start);
+        const atf = (data[start + 3] & 0x30) >> 4;
+
+        // if an adaption field is present, its length is specified by the fifth byte of the TS packet header.
+        let offset;
+        if (atf > 1) {
+          offset = start + 5 + data[start + 4];
+          // continue if there is only adaptation field
+          if (offset === start + PACKET_LENGTH) {
+            continue;
+          }
+        } else {
+          offset = start + 4;
+        }
+        switch (pid) {
+          case videoPid:
+            if (stt) {
+              if (videoData && (pes = parsePES(videoData, this.logger))) {
+                this.readyVideoParser(videoTrack.segmentCodec);
+                if (this.videoParser !== null) {
+                  this.videoParser.parsePES(videoTrack, textTrack, pes, false);
+                }
+              }
+              videoData = {
+                data: [],
+                size: 0
+              };
+            }
+            if (videoData) {
+              videoData.data.push(data.subarray(offset, start + PACKET_LENGTH));
+              videoData.size += start + PACKET_LENGTH - offset;
+            }
+            break;
+          case audioPid:
+            if (stt) {
+              if (audioData && (pes = parsePES(audioData, this.logger))) {
+                switch (audioTrack.segmentCodec) {
+                  case 'aac':
+                    this.parseAACPES(audioTrack, pes);
+                    break;
+                  case 'mp3':
+                    this.parseMPEGPES(audioTrack, pes);
+                    break;
+                  case 'ac3':
+                    {
+                      this.parseAC3PES(audioTrack, pes);
+                    }
+                    break;
+                }
+              }
+              audioData = {
+                data: [],
+                size: 0
+              };
+            }
+            if (audioData) {
+              audioData.data.push(data.subarray(offset, start + PACKET_LENGTH));
+              audioData.size += start + PACKET_LENGTH - offset;
+            }
+            break;
+          case id3Pid:
+            if (stt) {
+              if (id3Data && (pes = parsePES(id3Data, this.logger))) {
+                this.parseID3PES(id3Track, pes);
+              }
+              id3Data = {
+                data: [],
+                size: 0
+              };
+            }
+            if (id3Data) {
+              id3Data.data.push(data.subarray(offset, start + PACKET_LENGTH));
+              id3Data.size += start + PACKET_LENGTH - offset;
+            }
+            break;
+          case 0:
+            if (stt) {
+              offset += data[offset] + 1;
+            }
+            pmtId = this._pmtId = parsePAT(data, offset);
+            // this.logger.log('PMT PID:'  + this._pmtId);
+            break;
+          case pmtId:
+            {
+              if (stt) {
+                offset += data[offset] + 1;
+              }
+              const parsedPIDs = parsePMT(data, offset, this.typeSupported, isSampleAes, this.observer, this.logger);
+
+              // only update track id if track PID found while parsing PMT
+              // this is to avoid resetting the PID to -1 in case
+              // track PID transiently disappears from the stream
+              // this could happen in case of transient missing audio samples for example
+              // NOTE this is only the PID of the track as found in TS,
+              // but we are not using this for MP4 track IDs.
+              videoPid = parsedPIDs.videoPid;
+              if (videoPid > 0) {
+                videoTrack.pid = videoPid;
+                videoTrack.segmentCodec = parsedPIDs.segmentVideoCodec;
+              }
+              audioPid = parsedPIDs.audioPid;
+              if (audioPid > 0) {
+                audioTrack.pid = audioPid;
+                audioTrack.segmentCodec = parsedPIDs.segmentAudioCodec;
+              }
+              id3Pid = parsedPIDs.id3Pid;
+              if (id3Pid > 0) {
+                id3Track.pid = id3Pid;
+              }
+              if (unknownPID !== null && !pmtParsed) {
+                this.logger.warn(`MPEG-TS PMT found at ${start} after unknown PID '${unknownPID}'. Backtracking to sync byte @${syncOffset} to parse all TS packets.`);
+                unknownPID = null;
+                // we set it to -188, the += 188 in the for loop will reset start to 0
+                start = syncOffset - 188;
+              }
+              pmtParsed = this.pmtParsed = true;
+              break;
+            }
+          case 0x11:
+          case 0x1fff:
+            break;
+          default:
+            unknownPID = pid;
+            break;
+        }
+      } else {
+        tsPacketErrors++;
+      }
+    }
+    if (tsPacketErrors > 0) {
+      emitParsingError(this.observer, new Error(`Found ${tsPacketErrors} TS packet/s that do not start with 0x47`), undefined, this.logger);
+    }
+    videoTrack.pesData = videoData;
+    audioTrack.pesData = audioData;
+    id3Track.pesData = id3Data;
+    const demuxResult = {
+      audioTrack,
+      videoTrack,
+      id3Track,
+      textTrack
+    };
+    if (flush) {
+      this.extractRemainingSamples(demuxResult);
+    }
+    return demuxResult;
+  }
+  flush() {
+    const {
+      remainderData
+    } = this;
+    this.remainderData = null;
+    let result;
+    if (remainderData) {
+      result = this.demux(remainderData, -1, false, true);
+    } else {
+      result = {
+        videoTrack: this._videoTrack,
+        audioTrack: this._audioTrack,
+        id3Track: this._id3Track,
+        textTrack: this._txtTrack
+      };
+    }
+    this.extractRemainingSamples(result);
+    if (this.sampleAes) {
+      return this.decrypt(result, this.sampleAes);
+    }
+    return result;
+  }
+  extractRemainingSamples(demuxResult) {
+    const {
+      audioTrack,
+      videoTrack,
+      id3Track,
+      textTrack
+    } = demuxResult;
+    const videoData = videoTrack.pesData;
+    const audioData = audioTrack.pesData;
+    const id3Data = id3Track.pesData;
+    // try to parse last PES packets
+    let pes;
+    if (videoData && (pes = parsePES(videoData, this.logger))) {
+      this.readyVideoParser(videoTrack.segmentCodec);
+      if (this.videoParser !== null) {
+        this.videoParser.parsePES(videoTrack, textTrack, pes, true);
+        videoTrack.pesData = null;
+      }
+    } else {
+      // either avcData null or PES truncated, keep it for next frag parsing
+      videoTrack.pesData = videoData;
+    }
+    if (audioData && (pes = parsePES(audioData, this.logger))) {
+      switch (audioTrack.segmentCodec) {
+        case 'aac':
+          this.parseAACPES(audioTrack, pes);
+          break;
+        case 'mp3':
+          this.parseMPEGPES(audioTrack, pes);
+          break;
+        case 'ac3':
+          {
+            this.parseAC3PES(audioTrack, pes);
+          }
+          break;
+      }
+      audioTrack.pesData = null;
+    } else {
+      if (audioData != null && audioData.size) {
+        this.logger.log('last AAC PES packet truncated,might overlap between fragments');
+      }
+
+      // either audioData null or PES truncated, keep it for next frag parsing
+      audioTrack.pesData = audioData;
+    }
+    if (id3Data && (pes = parsePES(id3Data, this.logger))) {
+      this.parseID3PES(id3Track, pes);
+      id3Track.pesData = null;
+    } else {
+      // either id3Data null or PES truncated, keep it for next frag parsing
+      id3Track.pesData = id3Data;
+    }
+  }
+  demuxSampleAes(data, keyData, timeOffset) {
+    const demuxResult = this.demux(data, timeOffset, true, !this.config.progressive);
+    const sampleAes = this.sampleAes = new SampleAesDecrypter(this.observer, this.config, keyData);
+    return this.decrypt(demuxResult, sampleAes);
+  }
+  readyVideoParser(codec) {
+    if (this.videoParser === null) {
+      if (codec === 'avc') {
+        this.videoParser = new AvcVideoParser();
+      } else if (codec === 'hevc') {
+        this.videoParser = new HevcVideoParser();
+      }
+    }
+  }
+  decrypt(demuxResult, sampleAes) {
+    return new Promise(resolve => {
+      const {
+        audioTrack,
+        videoTrack
+      } = demuxResult;
+      if (audioTrack.samples && audioTrack.segmentCodec === 'aac') {
+        sampleAes.decryptAacSamples(audioTrack.samples, 0, () => {
+          if (videoTrack.samples) {
+            sampleAes.decryptAvcSamples(videoTrack.samples, 0, 0, () => {
+              resolve(demuxResult);
+            });
+          } else {
+            resolve(demuxResult);
+          }
+        });
+      } else if (videoTrack.samples) {
+        sampleAes.decryptAvcSamples(videoTrack.samples, 0, 0, () => {
+          resolve(demuxResult);
+        });
+      }
+    });
+  }
+  destroy() {
+    if (this.observer) {
+      this.observer.removeAllListeners();
+    }
+    // @ts-ignore
+    this.config = this.logger = this.observer = null;
+    this.aacOverFlow = this.videoParser = this.remainderData = this.sampleAes = null;
+    this._videoTrack = this._audioTrack = this._id3Track = this._txtTrack = undefined;
+  }
+  parseAACPES(track, pes) {
+    let startOffset = 0;
+    const aacOverFlow = this.aacOverFlow;
+    let data = pes.data;
+    if (aacOverFlow) {
+      this.aacOverFlow = null;
+      const frameMissingBytes = aacOverFlow.missing;
+      const sampleLength = aacOverFlow.sample.unit.byteLength;
+      // logger.log(`AAC: append overflowing ${sampleLength} bytes to beginning of new PES`);
+      if (frameMissingBytes === -1) {
+        data = appendUint8Array(aacOverFlow.sample.unit, data);
+      } else {
+        const frameOverflowBytes = sampleLength - frameMissingBytes;
+        aacOverFlow.sample.unit.set(data.subarray(0, frameMissingBytes), frameOverflowBytes);
+        track.samples.push(aacOverFlow.sample);
+        startOffset = aacOverFlow.missing;
+      }
+    }
+    // look for ADTS header (0xFFFx)
+    let offset;
+    let len;
+    for (offset = startOffset, len = data.length; offset < len - 1; offset++) {
+      if (isHeader$1(data, offset)) {
+        break;
+      }
+    }
+    // if ADTS header does not start straight from the beginning of the PES payload, raise an error
+    if (offset !== startOffset) {
+      let reason;
+      const recoverable = offset < len - 1;
+      if (recoverable) {
+        reason = `AAC PES did not start with ADTS header,offset:${offset}`;
+      } else {
+        reason = 'No ADTS header found in AAC PES';
+      }
+      emitParsingError(this.observer, new Error(reason), recoverable, this.logger);
+      if (!recoverable) {
+        return;
+      }
+    }
+    initTrackConfig(track, this.observer, data, offset, this.audioCodec);
+    let pts;
+    if (pes.pts !== undefined) {
+      pts = pes.pts;
+    } else if (aacOverFlow) {
+      // if last AAC frame is overflowing, we should ensure timestamps are contiguous:
+      // first sample PTS should be equal to last sample PTS + frameDuration
+      const frameDuration = getFrameDuration(track.samplerate);
+      pts = aacOverFlow.sample.pts + frameDuration;
+    } else {
+      this.logger.warn('[tsdemuxer]: AAC PES unknown PTS');
+      return;
+    }
+
+    // scan for aac samples
+    let frameIndex = 0;
+    let frame;
+    while (offset < len) {
+      frame = appendFrame$2(track, data, offset, pts, frameIndex);
+      offset += frame.length;
+      if (!frame.missing) {
+        frameIndex++;
+        for (; offset < len - 1; offset++) {
+          if (isHeader$1(data, offset)) {
+            break;
+          }
+        }
+      } else {
+        this.aacOverFlow = frame;
+        break;
+      }
+    }
+  }
+  parseMPEGPES(track, pes) {
+    const data = pes.data;
+    const length = data.length;
+    let frameIndex = 0;
+    let offset = 0;
+    const pts = pes.pts;
+    if (pts === undefined) {
+      this.logger.warn('[tsdemuxer]: MPEG PES unknown PTS');
+      return;
+    }
+    while (offset < length) {
+      if (isHeader(data, offset)) {
+        const frame = appendFrame$1(track, data, offset, pts, frameIndex);
+        if (frame) {
+          offset += frame.length;
+          frameIndex++;
+        } else {
+          // logger.log('Unable to parse Mpeg audio frame');
+          break;
+        }
+      } else {
+        // nothing found, keep looking
+        offset++;
+      }
+    }
+  }
+  parseAC3PES(track, pes) {
+    {
+      const data = pes.data;
+      const pts = pes.pts;
+      if (pts === undefined) {
+        this.logger.warn('[tsdemuxer]: AC3 PES unknown PTS');
+        return;
+      }
+      const length = data.length;
+      let frameIndex = 0;
+      let offset = 0;
+      let parsed;
+      while (offset < length && (parsed = appendFrame(track, data, offset, pts, frameIndex++)) > 0) {
+        offset += parsed;
+      }
+    }
+  }
+  parseID3PES(id3Track, pes) {
+    if (pes.pts === undefined) {
+      this.logger.warn('[tsdemuxer]: ID3 PES unknown PTS');
+      return;
+    }
+    const id3Sample = _extends({}, pes, {
+      type: this._videoTrack ? MetadataSchema.emsg : MetadataSchema.audioId3,
+      duration: Number.POSITIVE_INFINITY
+    });
+    id3Track.samples.push(id3Sample);
+  }
+}
+function parsePID(data, offset) {
+  // pid is a 13-bit field starting at the last bit of TS[1]
+  return ((data[offset + 1] & 0x1f) << 8) + data[offset + 2];
+}
+function parsePAT(data, offset) {
+  // skip the PSI header and parse the first PMT entry
+  return (data[offset + 10] & 0x1f) << 8 | data[offset + 11];
+}
+function parsePMT(data, offset, typeSupported, isSampleAes, observer, logger) {
+  const result = {
+    audioPid: -1,
+    videoPid: -1,
+    id3Pid: -1,
+    segmentVideoCodec: 'avc',
+    segmentAudioCodec: 'aac'
+  };
+  const sectionLength = (data[offset + 1] & 0x0f) << 8 | data[offset + 2];
+  const tableEnd = offset + 3 + sectionLength - 4;
+  // to determine where the table is, we have to figure out how
+  // long the program info descriptors are
+  const programInfoLength = (data[offset + 10] & 0x0f) << 8 | data[offset + 11];
+  // advance the offset to the first entry in the mapping table
+  offset += 12 + programInfoLength;
+  while (offset < tableEnd) {
+    const pid = parsePID(data, offset);
+    const esInfoLength = (data[offset + 3] & 0x0f) << 8 | data[offset + 4];
+    switch (data[offset]) {
+      case 0xcf:
+        // SAMPLE-AES AAC
+        if (!isSampleAes) {
+          logEncryptedSamplesFoundInUnencryptedStream('ADTS AAC', logger);
+          break;
+        }
+      /* falls through */
+      case 0x0f:
+        // ISO/IEC 13818-7 ADTS AAC (MPEG-2 lower bit-rate audio)
+        // logger.log('AAC PID:'  + pid);
+        if (result.audioPid === -1) {
+          result.audioPid = pid;
+        }
+        break;
+
+      // Packetized metadata (ID3)
+      case 0x15:
+        // logger.log('ID3 PID:'  + pid);
+        if (result.id3Pid === -1) {
+          result.id3Pid = pid;
+        }
+        break;
+      case 0xdb:
+        // SAMPLE-AES AVC
+        if (!isSampleAes) {
+          logEncryptedSamplesFoundInUnencryptedStream('H.264', logger);
+          break;
+        }
+      /* falls through */
+      case 0x1b:
+        // ITU-T Rec. H.264 and ISO/IEC 14496-10 (lower bit-rate video)
+        // logger.log('AVC PID:'  + pid);
+        if (result.videoPid === -1) {
+          result.videoPid = pid;
+        }
+        break;
+
+      // ISO/IEC 11172-3 (MPEG-1 audio)
+      // or ISO/IEC 13818-3 (MPEG-2 halved sample rate audio)
+      case 0x03:
+      case 0x04:
+        // logger.log('MPEG PID:'  + pid);
+        if (!typeSupported.mpeg && !typeSupported.mp3) {
+          logger.log('MPEG audio found, not supported in this browser');
+        } else if (result.audioPid === -1) {
+          result.audioPid = pid;
+          result.segmentAudioCodec = 'mp3';
+        }
+        break;
+      case 0xc1:
+        // SAMPLE-AES AC3
+        if (!isSampleAes) {
+          logEncryptedSamplesFoundInUnencryptedStream('AC-3', logger);
+          break;
+        }
+      /* falls through */
+      case 0x81:
+        {
+          if (!typeSupported.ac3) {
+            logger.log('AC-3 audio found, not supported in this browser');
+          } else if (result.audioPid === -1) {
+            result.audioPid = pid;
+            result.segmentAudioCodec = 'ac3';
+          }
+        }
+        break;
+      case 0x06:
+        // stream_type 6 can mean a lot of different things in case of DVB.
+        // We need to look at the descriptors. Right now, we're only interested
+        // in AC-3 audio, so we do the descriptor parsing only when we don't have
+        // an audio PID yet.
+        if (result.audioPid === -1 && esInfoLength > 0) {
+          let parsePos = offset + 5;
+          let remaining = esInfoLength;
+          while (remaining > 2) {
+            const descriptorId = data[parsePos];
+            switch (descriptorId) {
+              case 0x6a:
+                // DVB Descriptor for AC-3
+                {
+                  if (typeSupported.ac3 !== true) {
+                    logger.log('AC-3 audio found, not supported in this browser for now');
+                  } else {
+                    result.audioPid = pid;
+                    result.segmentAudioCodec = 'ac3';
+                  }
+                }
+                break;
+            }
+            const descriptorLen = data[parsePos + 1] + 2;
+            parsePos += descriptorLen;
+            remaining -= descriptorLen;
+          }
+        }
+        break;
+      case 0xc2: // SAMPLE-AES EC3
+      /* falls through */
+      case 0x87:
+        emitParsingError(observer, new Error('Unsupported EC-3 in M2TS found'), undefined, logger);
+        return result;
+      case 0x24:
+        // ITU-T Rec. H.265 and ISO/IEC 23008-2 (HEVC)
+        {
+          if (result.videoPid === -1) {
+            result.videoPid = pid;
+            result.segmentVideoCodec = 'hevc';
+            logger.log('HEVC in M2TS found');
+          }
+        }
+        break;
+    }
+    // move to the next table entry
+    // skip past the elementary stream descriptors, if present
+    offset += esInfoLength + 5;
+  }
+  return result;
+}
+function emitParsingError(observer, error, levelRetry, logger) {
+  logger.warn(`parsing error: ${error.message}`);
+  observer.emit(Events.ERROR, Events.ERROR, {
+    type: ErrorTypes.MEDIA_ERROR,
+    details: ErrorDetails.FRAG_PARSING_ERROR,
+    fatal: false,
+    levelRetry,
+    error,
+    reason: error.message
+  });
+}
+function logEncryptedSamplesFoundInUnencryptedStream(type, logger) {
+  logger.log(`${type} with AES-128-CBC encryption found in unencrypted stream`);
+}
+function parsePES(stream, logger) {
+  let i = 0;
+  let frag;
+  let pesLen;
+  let pesHdrLen;
+  let pesPts;
+  let pesDts;
+  const data = stream.data;
+  // safety check
+  if (!stream || stream.size === 0) {
+    return null;
+  }
+
+  // we might need up to 19 bytes to read PES header
+  // if first chunk of data is less than 19 bytes, let's merge it with following ones until we get 19 bytes
+  // usually only one merge is needed (and this is rare ...)
+  while (data[0].length < 19 && data.length > 1) {
+    data[0] = appendUint8Array(data[0], data[1]);
+    data.splice(1, 1);
+  }
+  // retrieve PTS/DTS from first fragment
+  frag = data[0];
+  const pesPrefix = (frag[0] << 16) + (frag[1] << 8) + frag[2];
+  if (pesPrefix === 1) {
+    pesLen = (frag[4] << 8) + frag[5];
+    // if PES parsed length is not zero and greater than total received length, stop parsing. PES might be truncated
+    // minus 6 : PES header size
+    if (pesLen && pesLen > stream.size - 6) {
+      return null;
+    }
+    const pesFlags = frag[7];
+    if (pesFlags & 0xc0) {
+      /* PES header described here : http://dvd.sourceforge.net/dvdinfo/pes-hdr.html
+          as PTS / DTS is 33 bit we cannot use bitwise operator in JS,
+          as Bitwise operators treat their operands as a sequence of 32 bits */
+      pesPts = (frag[9] & 0x0e) * 536870912 +
+      // 1 << 29
+      (frag[10] & 0xff) * 4194304 +
+      // 1 << 22
+      (frag[11] & 0xfe) * 16384 +
+      // 1 << 14
+      (frag[12] & 0xff) * 128 +
+      // 1 << 7
+      (frag[13] & 0xfe) / 2;
+      if (pesFlags & 0x40) {
+        pesDts = (frag[14] & 0x0e) * 536870912 +
+        // 1 << 29
+        (frag[15] & 0xff) * 4194304 +
+        // 1 << 22
+        (frag[16] & 0xfe) * 16384 +
+        // 1 << 14
+        (frag[17] & 0xff) * 128 +
+        // 1 << 7
+        (frag[18] & 0xfe) / 2;
+        if (pesPts - pesDts > 60 * 90000) {
+          logger.warn(`${Math.round((pesPts - pesDts) / 90000)}s delta between PTS and DTS, align them`);
+          pesPts = pesDts;
+        }
+      } else {
+        pesDts = pesPts;
+      }
+    }
+    pesHdrLen = frag[8];
+    // 9 bytes : 6 bytes for PES header + 3 bytes for PES extension
+    let payloadStartOffset = pesHdrLen + 9;
+    if (stream.size <= payloadStartOffset) {
+      return null;
+    }
+    stream.size -= payloadStartOffset;
+    // reassemble PES packet
+    const pesData = new Uint8Array(stream.size);
+    for (let j = 0, dataLen = data.length; j < dataLen; j++) {
+      frag = data[j];
+      let len = frag.byteLength;
+      if (payloadStartOffset) {
+        if (payloadStartOffset > len) {
+          // trim full frag if PES header bigger than frag
+          payloadStartOffset -= len;
+          continue;
+        } else {
+          // trim partial frag if PES header smaller than frag
+          frag = frag.subarray(payloadStartOffset);
+          len -= payloadStartOffset;
+          payloadStartOffset = 0;
+        }
+      }
+      pesData.set(frag, i);
+      i += len;
+    }
+    if (pesLen) {
+      // payload size : remove PES header + PES extension
+      pesLen -= pesHdrLen + 3;
+    }
+    return {
+      data: pesData,
+      pts: pesPts,
+      dts: pesDts,
+      len: pesLen
+    };
+  }
+  return null;
+}
+
+/**
+ *  AAC helper
+ */
+
+class AAC {
+  static getSilentFrame(codec, channelCount) {
+    switch (codec) {
+      case 'mp4a.40.2':
+        if (channelCount === 1) {
+          return new Uint8Array([0x00, 0xc8, 0x00, 0x80, 0x23, 0x80]);
+        } else if (channelCount === 2) {
+          return new Uint8Array([0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80]);
+        } else if (channelCount === 3) {
+          return new Uint8Array([0x00, 0xc8, 0x00, 0x80, 0x20, 0x84, 0x01, 0x26, 0x40, 0x08, 0x64, 0x00, 0x8e]);
+        } else if (channelCount === 4) {
+          return new Uint8Array([0x00, 0xc8, 0x00, 0x80, 0x20, 0x84, 0x01, 0x26, 0x40, 0x08, 0x64, 0x00, 0x80, 0x2c, 0x80, 0x08, 0x02, 0x38]);
+        } else if (channelCount === 5) {
+          return new Uint8Array([0x00, 0xc8, 0x00, 0x80, 0x20, 0x84, 0x01, 0x26, 0x40, 0x08, 0x64, 0x00, 0x82, 0x30, 0x04, 0x99, 0x00, 0x21, 0x90, 0x02, 0x38]);
+        } else if (channelCount === 6) {
+          return new Uint8Array([0x00, 0xc8, 0x00, 0x80, 0x20, 0x84, 0x01, 0x26, 0x40, 0x08, 0x64, 0x00, 0x82, 0x30, 0x04, 0x99, 0x00, 0x21, 0x90, 0x02, 0x00, 0xb2, 0x00, 0x20, 0x08, 0xe0]);
+        }
+        break;
+      // handle HE-AAC below (mp4a.40.5 / mp4a.40.29)
+      default:
+        if (channelCount === 1) {
+          // ffmpeg -y -f lavfi -i "aevalsrc=0:d=0.05" -c:a libfdk_aac -profile:a aac_he -b:a 4k output.aac && hexdump -v -e '16/1 "0x%x," "\n"' -v output.aac
+          return new Uint8Array([0x1, 0x40, 0x22, 0x80, 0xa3, 0x4e, 0xe6, 0x80, 0xba, 0x8, 0x0, 0x0, 0x0, 0x1c, 0x6, 0xf1, 0xc1, 0xa, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5e]);
+        } else if (channelCount === 2) {
+          // ffmpeg -y -f lavfi -i "aevalsrc=0|0:d=0.05" -c:a libfdk_aac -profile:a aac_he_v2 -b:a 4k output.aac && hexdump -v -e '16/1 "0x%x," "\n"' -v output.aac
+          return new Uint8Array([0x1, 0x40, 0x22, 0x80, 0xa3, 0x5e, 0xe6, 0x80, 0xba, 0x8, 0x0, 0x0, 0x0, 0x0, 0x95, 0x0, 0x6, 0xf1, 0xa1, 0xa, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5e]);
+        } else if (channelCount === 3) {
+          // ffmpeg -y -f lavfi -i "aevalsrc=0|0|0:d=0.05" -c:a libfdk_aac -profile:a aac_he_v2 -b:a 4k output.aac && hexdump -v -e '16/1 "0x%x," "\n"' -v output.aac
+          return new Uint8Array([0x1, 0x40, 0x22, 0x80, 0xa3, 0x5e, 0xe6, 0x80, 0xba, 0x8, 0x0, 0x0, 0x0, 0x0, 0x95, 0x0, 0x6, 0xf1, 0xa1, 0xa, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5e]);
+        }
+        break;
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Generate MP4 Box
+ */
+
+const UINT32_MAX = Math.pow(2, 32) - 1;
+class MP4 {
+  static init() {
+    MP4.types = {
+      avc1: [],
+      // codingname
+      avcC: [],
+      hvc1: [],
+      hvcC: [],
+      btrt: [],
+      dinf: [],
+      dref: [],
+      esds: [],
+      ftyp: [],
+      hdlr: [],
+      mdat: [],
+      mdhd: [],
+      mdia: [],
+      mfhd: [],
+      minf: [],
+      moof: [],
+      moov: [],
+      mp4a: [],
+      '.mp3': [],
+      dac3: [],
+      'ac-3': [],
+      mvex: [],
+      mvhd: [],
+      pasp: [],
+      sdtp: [],
+      stbl: [],
+      stco: [],
+      stsc: [],
+      stsd: [],
+      stsz: [],
+      stts: [],
+      tfdt: [],
+      tfhd: [],
+      traf: [],
+      trak: [],
+      trun: [],
+      trex: [],
+      tkhd: [],
+      vmhd: [],
+      smhd: []
+    };
+    let i;
+    for (i in MP4.types) {
+      if (MP4.types.hasOwnProperty(i)) {
+        MP4.types[i] = [i.charCodeAt(0), i.charCodeAt(1), i.charCodeAt(2), i.charCodeAt(3)];
+      }
+    }
+    const videoHdlr = new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x00,
+    // pre_defined
+    0x76, 0x69, 0x64, 0x65,
+    // handler_type: 'vide'
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x56, 0x69, 0x64, 0x65, 0x6f, 0x48, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x72, 0x00 // name: 'VideoHandler'
+    ]);
+    const audioHdlr = new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x00,
+    // pre_defined
+    0x73, 0x6f, 0x75, 0x6e,
+    // handler_type: 'soun'
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x53, 0x6f, 0x75, 0x6e, 0x64, 0x48, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x72, 0x00 // name: 'SoundHandler'
+    ]);
+    MP4.HDLR_TYPES = {
+      video: videoHdlr,
+      audio: audioHdlr
+    };
+    const dref = new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x01,
+    // entry_count
+    0x00, 0x00, 0x00, 0x0c,
+    // entry_size
+    0x75, 0x72, 0x6c, 0x20,
+    // 'url' type
+    0x00,
+    // version 0
+    0x00, 0x00, 0x01 // entry_flags
+    ]);
+    const stco = new Uint8Array([0x00,
+    // version
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x00 // entry_count
+    ]);
+    MP4.STTS = MP4.STSC = MP4.STCO = stco;
+    MP4.STSZ = new Uint8Array([0x00,
+    // version
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x00,
+    // sample_size
+    0x00, 0x00, 0x00, 0x00 // sample_count
+    ]);
+    MP4.VMHD = new Uint8Array([0x00,
+    // version
+    0x00, 0x00, 0x01,
+    // flags
+    0x00, 0x00,
+    // graphicsmode
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00 // opcolor
+    ]);
+    MP4.SMHD = new Uint8Array([0x00,
+    // version
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00,
+    // balance
+    0x00, 0x00 // reserved
+    ]);
+    MP4.STSD = new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x01]); // entry_count
+
+    const majorBrand = new Uint8Array([105, 115, 111, 109]); // isom
+    const avc1Brand = new Uint8Array([97, 118, 99, 49]); // avc1
+    const minorVersion = new Uint8Array([0, 0, 0, 1]);
+    MP4.FTYP = MP4.box(MP4.types.ftyp, majorBrand, minorVersion, majorBrand, avc1Brand);
+    MP4.DINF = MP4.box(MP4.types.dinf, MP4.box(MP4.types.dref, dref));
+  }
+  static box(type, ...payload) {
+    let size = 8;
+    let i = payload.length;
+    const len = i;
+    // calculate the total size we need to allocate
+    while (i--) {
+      size += payload[i].byteLength;
+    }
+    const result = new Uint8Array(size);
+    result[0] = size >> 24 & 0xff;
+    result[1] = size >> 16 & 0xff;
+    result[2] = size >> 8 & 0xff;
+    result[3] = size & 0xff;
+    result.set(type, 4);
+    // copy the payload into the result
+    for (i = 0, size = 8; i < len; i++) {
+      // copy payload[i] array @ offset size
+      result.set(payload[i], size);
+      size += payload[i].byteLength;
+    }
+    return result;
+  }
+  static hdlr(type) {
+    return MP4.box(MP4.types.hdlr, MP4.HDLR_TYPES[type]);
+  }
+  static mdat(data) {
+    return MP4.box(MP4.types.mdat, data);
+  }
+  static mdhd(timescale, duration) {
+    duration *= timescale;
+    const upperWordDuration = Math.floor(duration / (UINT32_MAX + 1));
+    const lowerWordDuration = Math.floor(duration % (UINT32_MAX + 1));
+    return MP4.box(MP4.types.mdhd, new Uint8Array([0x01,
+    // version 1
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    // creation_time
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    // modification_time
+    timescale >> 24 & 0xff, timescale >> 16 & 0xff, timescale >> 8 & 0xff, timescale & 0xff,
+    // timescale
+    upperWordDuration >> 24, upperWordDuration >> 16 & 0xff, upperWordDuration >> 8 & 0xff, upperWordDuration & 0xff, lowerWordDuration >> 24, lowerWordDuration >> 16 & 0xff, lowerWordDuration >> 8 & 0xff, lowerWordDuration & 0xff, 0x55, 0xc4,
+    // 'und' language (undetermined)
+    0x00, 0x00]));
+  }
+  static mdia(track) {
+    return MP4.box(MP4.types.mdia, MP4.mdhd(track.timescale || 0, track.duration || 0), MP4.hdlr(track.type), MP4.minf(track));
+  }
+  static mfhd(sequenceNumber) {
+    return MP4.box(MP4.types.mfhd, new Uint8Array([0x00, 0x00, 0x00, 0x00,
+    // flags
+    sequenceNumber >> 24, sequenceNumber >> 16 & 0xff, sequenceNumber >> 8 & 0xff, sequenceNumber & 0xff // sequence_number
+    ]));
+  }
+  static minf(track) {
+    if (track.type === 'audio') {
+      return MP4.box(MP4.types.minf, MP4.box(MP4.types.smhd, MP4.SMHD), MP4.DINF, MP4.stbl(track));
+    } else {
+      return MP4.box(MP4.types.minf, MP4.box(MP4.types.vmhd, MP4.VMHD), MP4.DINF, MP4.stbl(track));
+    }
+  }
+  static moof(sn, baseMediaDecodeTime, track) {
+    return MP4.box(MP4.types.moof, MP4.mfhd(sn), MP4.traf(track, baseMediaDecodeTime));
+  }
+  static moov(tracks) {
+    let i = tracks.length;
+    const boxes = [];
+    while (i--) {
+      boxes[i] = MP4.trak(tracks[i]);
+    }
+    return MP4.box.apply(null, [MP4.types.moov, MP4.mvhd(tracks[0].timescale || 0, tracks[0].duration || 0)].concat(boxes).concat(MP4.mvex(tracks)));
+  }
+  static mvex(tracks) {
+    let i = tracks.length;
+    const boxes = [];
+    while (i--) {
+      boxes[i] = MP4.trex(tracks[i]);
+    }
+    return MP4.box.apply(null, [MP4.types.mvex, ...boxes]);
+  }
+  static mvhd(timescale, duration) {
+    duration *= timescale;
+    const upperWordDuration = Math.floor(duration / (UINT32_MAX + 1));
+    const lowerWordDuration = Math.floor(duration % (UINT32_MAX + 1));
+    const bytes = new Uint8Array([0x01,
+    // version 1
+    0x00, 0x00, 0x00,
+    // flags
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    // creation_time
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    // modification_time
+    timescale >> 24 & 0xff, timescale >> 16 & 0xff, timescale >> 8 & 0xff, timescale & 0xff,
+    // timescale
+    upperWordDuration >> 24, upperWordDuration >> 16 & 0xff, upperWordDuration >> 8 & 0xff, upperWordDuration & 0xff, lowerWordDuration >> 24, lowerWordDuration >> 16 & 0xff, lowerWordDuration >> 8 & 0xff, lowerWordDuration & 0xff, 0x00, 0x01, 0x00, 0x00,
+    // 1.0 rate
+    0x01, 0x00,
+    // 1.0 volume
+    0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+    // transformation: unity matrix
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // pre_defined
+    0xff, 0xff, 0xff, 0xff // next_track_ID
+    ]);
+    return MP4.box(MP4.types.mvhd, bytes);
+  }
+  static sdtp(track) {
+    const samples = track.samples || [];
+    const bytes = new Uint8Array(4 + samples.length);
+    let i;
+    let flags;
+    // leave the full box header (4 bytes) all zero
+    // write the sample table
+    for (i = 0; i < samples.length; i++) {
+      flags = samples[i].flags;
+      bytes[i + 4] = flags.dependsOn << 4 | flags.isDependedOn << 2 | flags.hasRedundancy;
+    }
+    return MP4.box(MP4.types.sdtp, bytes);
+  }
+  static stbl(track) {
+    return MP4.box(MP4.types.stbl, MP4.stsd(track), MP4.box(MP4.types.stts, MP4.STTS), MP4.box(MP4.types.stsc, MP4.STSC), MP4.box(MP4.types.stsz, MP4.STSZ), MP4.box(MP4.types.stco, MP4.STCO));
+  }
+  static avc1(track) {
+    let sps = [];
+    let pps = [];
+    let i;
+    let data;
+    let len;
+    // assemble the SPSs
+
+    for (i = 0; i < track.sps.length; i++) {
+      data = track.sps[i];
+      len = data.byteLength;
+      sps.push(len >>> 8 & 0xff);
+      sps.push(len & 0xff);
+
+      // SPS
+      sps = sps.concat(Array.prototype.slice.call(data));
+    }
+
+    // assemble the PPSs
+    for (i = 0; i < track.pps.length; i++) {
+      data = track.pps[i];
+      len = data.byteLength;
+      pps.push(len >>> 8 & 0xff);
+      pps.push(len & 0xff);
+      pps = pps.concat(Array.prototype.slice.call(data));
+    }
+    const avcc = MP4.box(MP4.types.avcC, new Uint8Array([0x01,
+    // version
+    sps[3],
+    // profile
+    sps[4],
+    // profile compat
+    sps[5],
+    // level
+    0xfc | 3,
+    // lengthSizeMinusOne, hard-coded to 4 bytes
+    0xe0 | track.sps.length // 3bit reserved (111) + numOfSequenceParameterSets
+    ].concat(sps).concat([track.pps.length // numOfPictureParameterSets
+    ]).concat(pps))); // "PPS"
+    const width = track.width;
+    const height = track.height;
+    const hSpacing = track.pixelRatio[0];
+    const vSpacing = track.pixelRatio[1];
+    return MP4.box(MP4.types.avc1, new Uint8Array([0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x01,
+    // data_reference_index
+    0x00, 0x00,
+    // pre_defined
+    0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // pre_defined
+    width >> 8 & 0xff, width & 0xff,
+    // width
+    height >> 8 & 0xff, height & 0xff,
+    // height
+    0x00, 0x48, 0x00, 0x00,
+    // horizresolution
+    0x00, 0x48, 0x00, 0x00,
+    // vertresolution
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x01,
+    // frame_count
+    0x12, 0x64, 0x61, 0x69, 0x6c,
+    // dailymotion/hls.js
+    0x79, 0x6d, 0x6f, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x68, 0x6c, 0x73, 0x2e, 0x6a, 0x73, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // compressorname
+    0x00, 0x18,
+    // depth = 24
+    0x11, 0x11]),
+    // pre_defined = -1
+    avcc, MP4.box(MP4.types.btrt, new Uint8Array([0x00, 0x1c, 0x9c, 0x80,
+    // bufferSizeDB
+    0x00, 0x2d, 0xc6, 0xc0,
+    // maxBitrate
+    0x00, 0x2d, 0xc6, 0xc0])),
+    // avgBitrate
+    MP4.box(MP4.types.pasp, new Uint8Array([hSpacing >> 24,
+    // hSpacing
+    hSpacing >> 16 & 0xff, hSpacing >> 8 & 0xff, hSpacing & 0xff, vSpacing >> 24,
+    // vSpacing
+    vSpacing >> 16 & 0xff, vSpacing >> 8 & 0xff, vSpacing & 0xff])));
+  }
+  static esds(track) {
+    const config = track.config;
+    return new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+
+    0x03,
+    // descriptor_type
+    0x19,
+    // length
+
+    0x00, 0x01,
+    // es_id
+
+    0x00,
+    // stream_priority
+
+    0x04,
+    // descriptor_type
+    0x11,
+    // length
+    0x40,
+    // codec : mpeg4_audio
+    0x15,
+    // stream_type
+    0x00, 0x00, 0x00,
+    // buffer_size
+    0x00, 0x00, 0x00, 0x00,
+    // maxBitrate
+    0x00, 0x00, 0x00, 0x00,
+    // avgBitrate
+
+    0x05,
+    // descriptor_type
+    0x02,
+    // length
+    ...config, 0x06, 0x01, 0x02 // GASpecificConfig)); // length + audio config descriptor
+    ]);
+  }
+  static audioStsd(track) {
+    const samplerate = track.samplerate || 0;
+    return new Uint8Array([0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x01,
+    // data_reference_index
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, track.channelCount || 0,
+    // channelcount
+    0x00, 0x10,
+    // sampleSize:16bits
+    0x00, 0x00, 0x00, 0x00,
+    // reserved2
+    samplerate >> 8 & 0xff, samplerate & 0xff,
+    //
+    0x00, 0x00]);
+  }
+  static mp4a(track) {
+    return MP4.box(MP4.types.mp4a, MP4.audioStsd(track), MP4.box(MP4.types.esds, MP4.esds(track)));
+  }
+  static mp3(track) {
+    return MP4.box(MP4.types['.mp3'], MP4.audioStsd(track));
+  }
+  static ac3(track) {
+    return MP4.box(MP4.types['ac-3'], MP4.audioStsd(track), MP4.box(MP4.types.dac3, track.config));
+  }
+  static stsd(track) {
+    const {
+      segmentCodec
+    } = track;
+    if (track.type === 'audio') {
+      if (segmentCodec === 'aac') {
+        return MP4.box(MP4.types.stsd, MP4.STSD, MP4.mp4a(track));
+      }
+      if (segmentCodec === 'ac3' && track.config) {
+        return MP4.box(MP4.types.stsd, MP4.STSD, MP4.ac3(track));
+      }
+      if (segmentCodec === 'mp3' && track.codec === 'mp3') {
+        return MP4.box(MP4.types.stsd, MP4.STSD, MP4.mp3(track));
+      }
+    } else {
+      if (track.pps && track.sps) {
+        if (segmentCodec === 'avc') {
+          return MP4.box(MP4.types.stsd, MP4.STSD, MP4.avc1(track));
+        }
+        if (segmentCodec === 'hevc' && track.vps) {
+          return MP4.box(MP4.types.stsd, MP4.STSD, MP4.hvc1(track));
+        }
+      } else {
+        throw new Error(`video track missing pps or sps`);
+      }
+    }
+    throw new Error(`unsupported ${track.type} segment codec (${segmentCodec}/${track.codec})`);
+  }
+  static tkhd(track) {
+    const id = track.id;
+    const duration = (track.duration || 0) * (track.timescale || 0);
+    const width = track.width || 0;
+    const height = track.height || 0;
+    const upperWordDuration = Math.floor(duration / (UINT32_MAX + 1));
+    const lowerWordDuration = Math.floor(duration % (UINT32_MAX + 1));
+    return MP4.box(MP4.types.tkhd, new Uint8Array([0x01,
+    // version 1
+    0x00, 0x00, 0x07,
+    // flags
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    // creation_time
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    // modification_time
+    id >> 24 & 0xff, id >> 16 & 0xff, id >> 8 & 0xff, id & 0xff,
+    // track_ID
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    upperWordDuration >> 24, upperWordDuration >> 16 & 0xff, upperWordDuration >> 8 & 0xff, upperWordDuration & 0xff, lowerWordDuration >> 24, lowerWordDuration >> 16 & 0xff, lowerWordDuration >> 8 & 0xff, lowerWordDuration & 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00,
+    // layer
+    0x00, 0x00,
+    // alternate_group
+    0x00, 0x00,
+    // non-audio track volume
+    0x00, 0x00,
+    // reserved
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+    // transformation: unity matrix
+    width >> 8 & 0xff, width & 0xff, 0x00, 0x00,
+    // width
+    height >> 8 & 0xff, height & 0xff, 0x00, 0x00 // height
+    ]));
+  }
+  static traf(track, baseMediaDecodeTime) {
+    const sampleDependencyTable = MP4.sdtp(track);
+    const id = track.id;
+    const upperWordBaseMediaDecodeTime = Math.floor(baseMediaDecodeTime / (UINT32_MAX + 1));
+    const lowerWordBaseMediaDecodeTime = Math.floor(baseMediaDecodeTime % (UINT32_MAX + 1));
+    return MP4.box(MP4.types.traf, MP4.box(MP4.types.tfhd, new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+    id >> 24, id >> 16 & 0xff, id >> 8 & 0xff, id & 0xff // track_ID
+    ])), MP4.box(MP4.types.tfdt, new Uint8Array([0x01,
+    // version 1
+    0x00, 0x00, 0x00,
+    // flags
+    upperWordBaseMediaDecodeTime >> 24, upperWordBaseMediaDecodeTime >> 16 & 0xff, upperWordBaseMediaDecodeTime >> 8 & 0xff, upperWordBaseMediaDecodeTime & 0xff, lowerWordBaseMediaDecodeTime >> 24, lowerWordBaseMediaDecodeTime >> 16 & 0xff, lowerWordBaseMediaDecodeTime >> 8 & 0xff, lowerWordBaseMediaDecodeTime & 0xff])), MP4.trun(track, sampleDependencyTable.length + 16 +
+    // tfhd
+    20 +
+    // tfdt
+    8 +
+    // traf header
+    16 +
+    // mfhd
+    8 +
+    // moof header
+    8),
+    // mdat header
+    sampleDependencyTable);
+  }
+
+  /**
+   * Generate a track box.
+   * @param track a track definition
+   */
+  static trak(track) {
+    track.duration = track.duration || 0xffffffff;
+    return MP4.box(MP4.types.trak, MP4.tkhd(track), MP4.mdia(track));
+  }
+  static trex(track) {
+    const id = track.id;
+    return MP4.box(MP4.types.trex, new Uint8Array([0x00,
+    // version 0
+    0x00, 0x00, 0x00,
+    // flags
+    id >> 24, id >> 16 & 0xff, id >> 8 & 0xff, id & 0xff,
+    // track_ID
+    0x00, 0x00, 0x00, 0x01,
+    // default_sample_description_index
+    0x00, 0x00, 0x00, 0x00,
+    // default_sample_duration
+    0x00, 0x00, 0x00, 0x00,
+    // default_sample_size
+    0x00, 0x01, 0x00, 0x01 // default_sample_flags
+    ]));
+  }
+  static trun(track, offset) {
+    const samples = track.samples || [];
+    const len = samples.length;
+    const arraylen = 12 + 16 * len;
+    const array = new Uint8Array(arraylen);
+    let i;
+    let sample;
+    let duration;
+    let size;
+    let flags;
+    let cts;
+    offset += 8 + arraylen;
+    array.set([track.type === 'video' ? 0x01 : 0x00,
+    // version 1 for video with signed-int sample_composition_time_offset
+    0x00, 0x0f, 0x01,
+    // flags
+    len >>> 24 & 0xff, len >>> 16 & 0xff, len >>> 8 & 0xff, len & 0xff,
+    // sample_count
+    offset >>> 24 & 0xff, offset >>> 16 & 0xff, offset >>> 8 & 0xff, offset & 0xff // data_offset
+    ], 0);
+    for (i = 0; i < len; i++) {
+      sample = samples[i];
+      duration = sample.duration;
+      size = sample.size;
+      flags = sample.flags;
+      cts = sample.cts;
+      array.set([duration >>> 24 & 0xff, duration >>> 16 & 0xff, duration >>> 8 & 0xff, duration & 0xff,
+      // sample_duration
+      size >>> 24 & 0xff, size >>> 16 & 0xff, size >>> 8 & 0xff, size & 0xff,
+      // sample_size
+      flags.isLeading << 2 | flags.dependsOn, flags.isDependedOn << 6 | flags.hasRedundancy << 4 | flags.paddingValue << 1 | flags.isNonSync, flags.degradPrio & 0xf0 << 8, flags.degradPrio & 0x0f,
+      // sample_flags
+      cts >>> 24 & 0xff, cts >>> 16 & 0xff, cts >>> 8 & 0xff, cts & 0xff // sample_composition_time_offset
+      ], 12 + 16 * i);
+    }
+    return MP4.box(MP4.types.trun, array);
+  }
+  static initSegment(tracks) {
+    if (!MP4.types) {
+      MP4.init();
+    }
+    const movie = MP4.moov(tracks);
+    const result = appendUint8Array(MP4.FTYP, movie);
+    return result;
+  }
+  static hvc1(track) {
+    const ps = track.params;
+    const units = [track.vps, track.sps, track.pps];
+    const NALuLengthSize = 4;
+    const config = new Uint8Array([0x01, ps.general_profile_space << 6 | (ps.general_tier_flag ? 32 : 0) | ps.general_profile_idc, ps.general_profile_compatibility_flags[0], ps.general_profile_compatibility_flags[1], ps.general_profile_compatibility_flags[2], ps.general_profile_compatibility_flags[3], ps.general_constraint_indicator_flags[0], ps.general_constraint_indicator_flags[1], ps.general_constraint_indicator_flags[2], ps.general_constraint_indicator_flags[3], ps.general_constraint_indicator_flags[4], ps.general_constraint_indicator_flags[5], ps.general_level_idc, 240 | ps.min_spatial_segmentation_idc >> 8, 255 & ps.min_spatial_segmentation_idc, 252 | ps.parallelismType, 252 | ps.chroma_format_idc, 248 | ps.bit_depth_luma_minus8, 248 | ps.bit_depth_chroma_minus8, 0x00, parseInt(ps.frame_rate.fps), NALuLengthSize - 1 | ps.temporal_id_nested << 2 | ps.num_temporal_layers << 3 | (ps.frame_rate.fixed ? 64 : 0), units.length]);
+
+    // compute hvcC size in bytes
+    let length = config.length;
+    for (let i = 0; i < units.length; i += 1) {
+      length += 3;
+      for (let j = 0; j < units[i].length; j += 1) {
+        length += 2 + units[i][j].length;
+      }
+    }
+    const hvcC = new Uint8Array(length);
+    hvcC.set(config, 0);
+    length = config.length;
+    // append parameter set units: one vps, one or more sps and pps
+    const iMax = units.length - 1;
+    for (let i = 0; i < units.length; i += 1) {
+      hvcC.set(new Uint8Array([32 + i | (i === iMax ? 128 : 0), 0x00, units[i].length]), length);
+      length += 3;
+      for (let j = 0; j < units[i].length; j += 1) {
+        hvcC.set(new Uint8Array([units[i][j].length >> 8, units[i][j].length & 255]), length);
+        length += 2;
+        hvcC.set(units[i][j], length);
+        length += units[i][j].length;
+      }
+    }
+    const hvcc = MP4.box(MP4.types.hvcC, hvcC);
+    const width = track.width;
+    const height = track.height;
+    const hSpacing = track.pixelRatio[0];
+    const vSpacing = track.pixelRatio[1];
+    return MP4.box(MP4.types.hvc1, new Uint8Array([0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x01,
+    // data_reference_index
+    0x00, 0x00,
+    // pre_defined
+    0x00, 0x00,
+    // reserved
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // pre_defined
+    width >> 8 & 0xff, width & 0xff,
+    // width
+    height >> 8 & 0xff, height & 0xff,
+    // height
+    0x00, 0x48, 0x00, 0x00,
+    // horizresolution
+    0x00, 0x48, 0x00, 0x00,
+    // vertresolution
+    0x00, 0x00, 0x00, 0x00,
+    // reserved
+    0x00, 0x01,
+    // frame_count
+    0x12, 0x64, 0x61, 0x69, 0x6c,
+    // dailymotion/hls.js
+    0x79, 0x6d, 0x6f, 0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x68, 0x6c, 0x73, 0x2e, 0x6a, 0x73, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // compressorname
+    0x00, 0x18,
+    // depth = 24
+    0x11, 0x11]),
+    // pre_defined = -1
+    hvcc, MP4.box(MP4.types.btrt, new Uint8Array([0x00, 0x1c, 0x9c, 0x80,
+    // bufferSizeDB
+    0x00, 0x2d, 0xc6, 0xc0,
+    // maxBitrate
+    0x00, 0x2d, 0xc6, 0xc0])),
+    // avgBitrate
+    MP4.box(MP4.types.pasp, new Uint8Array([hSpacing >> 24,
+    // hSpacing
+    hSpacing >> 16 & 0xff, hSpacing >> 8 & 0xff, hSpacing & 0xff, vSpacing >> 24,
+    // vSpacing
+    vSpacing >> 16 & 0xff, vSpacing >> 8 & 0xff, vSpacing & 0xff])));
+  }
+}
+MP4.types = void 0;
+MP4.HDLR_TYPES = void 0;
+MP4.STTS = void 0;
+MP4.STSC = void 0;
+MP4.STCO = void 0;
+MP4.STSZ = void 0;
+MP4.VMHD = void 0;
+MP4.SMHD = void 0;
+MP4.STSD = void 0;
+MP4.FTYP = void 0;
+MP4.DINF = void 0;
+
+const MPEG_TS_CLOCK_FREQ_HZ = 90000;
+function toTimescaleFromBase(baseTime, destScale, srcBase = 1, round = false) {
+  const result = baseTime * destScale * srcBase; // equivalent to `(value * scale) / (1 / base)`
+  return round ? Math.round(result) : result;
+}
+function toTimescaleFromScale(baseTime, destScale, srcScale = 1, round = false) {
+  return toTimescaleFromBase(baseTime, destScale, 1 / srcScale, round);
+}
+function toMsFromMpegTsClock(baseTime, round = false) {
+  return toTimescaleFromBase(baseTime, 1000, 1 / MPEG_TS_CLOCK_FREQ_HZ, round);
+}
+function toMpegTsClockFromTimescale(baseTime, srcScale = 1) {
+  return toTimescaleFromBase(baseTime, MPEG_TS_CLOCK_FREQ_HZ, 1 / srcScale);
+}
+function timestampToString(timestamp) {
+  const {
+    baseTime,
+    timescale,
+    trackId
+  } = timestamp;
+  return `${baseTime / timescale} (${baseTime}/${timescale}) trackId: ${trackId}`;
+}
+
+const MAX_SILENT_FRAME_DURATION = 10 * 1000; // 10 seconds
+const AAC_SAMPLES_PER_FRAME = 1024;
+const MPEG_AUDIO_SAMPLE_PER_FRAME = 1152;
+const AC3_SAMPLES_PER_FRAME = 1536;
+let chromeVersion = null;
+let safariWebkitVersion = null;
+function createMp4Sample(isKeyframe, duration, size, cts) {
+  return {
+    duration,
+    size,
+    cts,
+    flags: {
+      isLeading: 0,
+      isDependedOn: 0,
+      hasRedundancy: 0,
+      degradPrio: 0,
+      dependsOn: isKeyframe ? 2 : 1,
+      isNonSync: isKeyframe ? 0 : 1
+    }
+  };
+}
+class MP4Remuxer extends Logger {
+  constructor(observer, config, typeSupported, logger) {
+    super('mp4-remuxer', logger);
+    this.observer = void 0;
+    this.config = void 0;
+    this.typeSupported = void 0;
+    this.ISGenerated = false;
+    this._initPTS = null;
+    this._initDTS = null;
+    this.nextVideoTs = null;
+    this.nextAudioTs = null;
+    this.videoSampleDuration = null;
+    this.isAudioContiguous = false;
+    this.isVideoContiguous = false;
+    this.videoTrackConfig = void 0;
+    this.observer = observer;
+    this.config = config;
+    this.typeSupported = typeSupported;
+    this.ISGenerated = false;
+    if (chromeVersion === null) {
+      const userAgent = navigator.userAgent || '';
+      const result = userAgent.match(/Chrome\/(\d+)/i);
+      chromeVersion = result ? parseInt(result[1]) : 0;
+    }
+    if (safariWebkitVersion === null) {
+      const result = navigator.userAgent.match(/Safari\/(\d+)/i);
+      safariWebkitVersion = result ? parseInt(result[1]) : 0;
+    }
+  }
+  destroy() {
+    // @ts-ignore
+    this.config = this.videoTrackConfig = this._initPTS = this._initDTS = null;
+  }
+  resetTimeStamp(defaultTimeStamp) {
+    const initPTS = this._initPTS;
+    if (!initPTS || !defaultTimeStamp || defaultTimeStamp.trackId !== initPTS.trackId || defaultTimeStamp.baseTime !== initPTS.baseTime || defaultTimeStamp.timescale !== initPTS.timescale) {
+      this.log(`Reset initPTS: ${initPTS ? timestampToString(initPTS) : initPTS} > ${defaultTimeStamp ? timestampToString(defaultTimeStamp) : defaultTimeStamp}`);
+    }
+    this._initPTS = this._initDTS = defaultTimeStamp;
+  }
+  resetNextTimestamp() {
+    this.log('reset next timestamp');
+    this.isVideoContiguous = false;
+    this.isAudioContiguous = false;
+  }
+  resetInitSegment() {
+    this.log('ISGenerated flag reset');
+    this.ISGenerated = false;
+    this.videoTrackConfig = undefined;
+  }
+  getVideoStartPts(videoSamples) {
+    // Get the minimum PTS value relative to the first sample's PTS, normalized for 33-bit wrapping
+    let rolloverDetected = false;
+    const firstPts = videoSamples[0].pts;
+    const startPTS = videoSamples.reduce((minPTS, sample) => {
+      let pts = sample.pts;
+      let delta = pts - minPTS;
+      if (delta < -4294967296) {
+        // 2^32, see PTSNormalize for reasoning, but we're hitting a rollover here, and we don't want that to impact the timeOffset calculation
+        rolloverDetected = true;
+        pts = normalizePts(pts, firstPts);
+        delta = pts - minPTS;
+      }
+      if (delta > 0) {
+        return minPTS;
+      }
+      return pts;
+    }, firstPts);
+    if (rolloverDetected) {
+      this.debug('PTS rollover detected');
+    }
+    return startPTS;
+  }
+  remux(audioTrack, videoTrack, id3Track, textTrack, timeOffset, accurateTimeOffset, flush, playlistType) {
+    let video;
+    let audio;
+    let initSegment;
+    let text;
+    let id3;
+    let independent;
+    let audioTimeOffset = timeOffset;
+    let videoTimeOffset = timeOffset;
+
+    // If we're remuxing audio and video progressively, wait until we've received enough samples for each track before proceeding.
+    // This is done to synchronize the audio and video streams. We know if the current segment will have samples if the "pid"
+    // parameter is greater than -1. The pid is set when the PMT is parsed, which contains the tracks list.
+    // However, if the initSegment has already been generated, or we've reached the end of a segment (flush),
+    // then we can remux one track without waiting for the other.
+    const hasAudio = audioTrack.pid > -1;
+    const hasVideo = videoTrack.pid > -1;
+    const length = videoTrack.samples.length;
+    const enoughAudioSamples = audioTrack.samples.length > 0;
+    const enoughVideoSamples = flush && length > 0 || length > 1;
+    const canRemuxAvc = (!hasAudio || enoughAudioSamples) && (!hasVideo || enoughVideoSamples) || this.ISGenerated || flush;
+    if (canRemuxAvc) {
+      if (this.ISGenerated) {
+        var _videoTrack$pixelRati, _config$pixelRatio, _videoTrack$pixelRati2, _config$pixelRatio2;
+        const config = this.videoTrackConfig;
+        if (config && (videoTrack.width !== config.width || videoTrack.height !== config.height || ((_videoTrack$pixelRati = videoTrack.pixelRatio) == null ? void 0 : _videoTrack$pixelRati[0]) !== ((_config$pixelRatio = config.pixelRatio) == null ? void 0 : _config$pixelRatio[0]) || ((_videoTrack$pixelRati2 = videoTrack.pixelRatio) == null ? void 0 : _videoTrack$pixelRati2[1]) !== ((_config$pixelRatio2 = config.pixelRatio) == null ? void 0 : _config$pixelRatio2[1])) || !config && enoughVideoSamples || this.nextAudioTs === null && enoughAudioSamples) {
+          this.resetInitSegment();
+        }
+      }
+      if (!this.ISGenerated) {
+        initSegment = this.generateIS(audioTrack, videoTrack, timeOffset, accurateTimeOffset);
+      }
+      const isVideoContiguous = this.isVideoContiguous;
+      let firstKeyFrameIndex = -1;
+      let firstKeyFramePTS;
+      if (enoughVideoSamples) {
+        firstKeyFrameIndex = findKeyframeIndex(videoTrack.samples);
+        if (!isVideoContiguous && this.config.forceKeyFrameOnDiscontinuity) {
+          independent = true;
+          if (firstKeyFrameIndex > 0) {
+            this.warn(`Dropped ${firstKeyFrameIndex} out of ${length} video samples due to a missing keyframe`);
+            const startPTS = this.getVideoStartPts(videoTrack.samples);
+            videoTrack.samples = videoTrack.samples.slice(firstKeyFrameIndex);
+            videoTrack.dropped += firstKeyFrameIndex;
+            videoTimeOffset += (videoTrack.samples[0].pts - startPTS) / videoTrack.inputTimeScale;
+            firstKeyFramePTS = videoTimeOffset;
+          } else if (firstKeyFrameIndex === -1) {
+            this.warn(`No keyframe found out of ${length} video samples`);
+            independent = false;
+          }
+        }
+      }
+      if (this.ISGenerated) {
+        if (enoughAudioSamples && enoughVideoSamples) {
+          // timeOffset is expected to be the offset of the first timestamp of this fragment (first DTS)
+          // if first audio DTS is not aligned with first video DTS then we need to take that into account
+          // when providing timeOffset to remuxAudio / remuxVideo. if we don't do that, there might be a permanent / small
+          // drift between audio and video streams
+          const startPTS = this.getVideoStartPts(videoTrack.samples);
+          const tsDelta = normalizePts(audioTrack.samples[0].pts, startPTS) - startPTS;
+          const audiovideoTimestampDelta = tsDelta / videoTrack.inputTimeScale;
+          audioTimeOffset += Math.max(0, audiovideoTimestampDelta);
+          videoTimeOffset += Math.max(0, -audiovideoTimestampDelta);
+        }
+
+        // Purposefully remuxing audio before video, so that remuxVideo can use nextAudioPts, which is calculated in remuxAudio.
+        if (enoughAudioSamples) {
+          // if initSegment was generated without audio samples, regenerate it again
+          if (!audioTrack.samplerate) {
+            this.warn('regenerate InitSegment as audio detected');
+            initSegment = this.generateIS(audioTrack, videoTrack, timeOffset, accurateTimeOffset);
+          }
+          audio = this.remuxAudio(audioTrack, audioTimeOffset, this.isAudioContiguous, accurateTimeOffset, hasVideo || enoughVideoSamples || playlistType === PlaylistLevelType.AUDIO ? videoTimeOffset : undefined);
+          if (enoughVideoSamples) {
+            const audioTrackLength = audio ? audio.endPTS - audio.startPTS : 0;
+            // if initSegment was generated without video samples, regenerate it again
+            if (!videoTrack.inputTimeScale) {
+              this.warn('regenerate InitSegment as video detected');
+              initSegment = this.generateIS(audioTrack, videoTrack, timeOffset, accurateTimeOffset);
+            }
+            video = this.remuxVideo(videoTrack, videoTimeOffset, isVideoContiguous, audioTrackLength);
+          }
+        } else if (enoughVideoSamples) {
+          video = this.remuxVideo(videoTrack, videoTimeOffset, isVideoContiguous, 0);
+        }
+        if (video) {
+          video.firstKeyFrame = firstKeyFrameIndex;
+          video.independent = firstKeyFrameIndex !== -1;
+          video.firstKeyFramePTS = firstKeyFramePTS;
+        }
+      }
+    }
+
+    // Allow ID3 and text to remux, even if more audio/video samples are required
+    if (this.ISGenerated && this._initPTS && this._initDTS) {
+      if (id3Track.samples.length) {
+        id3 = flushTextTrackMetadataCueSamples(id3Track, timeOffset, this._initPTS, this._initDTS);
+      }
+      if (textTrack.samples.length) {
+        text = flushTextTrackUserdataCueSamples(textTrack, timeOffset, this._initPTS);
+      }
+    }
+    return {
+      audio,
+      video,
+      initSegment,
+      independent,
+      text,
+      id3
+    };
+  }
+  computeInitPts(basetime, timescale, presentationTime, type) {
+    const offset = Math.round(presentationTime * timescale);
+    let timestamp = normalizePts(basetime, offset);
+    if (timestamp < offset + timescale) {
+      this.log(`Adjusting PTS for rollover in timeline near ${(offset - timestamp) / timescale} ${type}`);
+      while (timestamp < offset + timescale) {
+        timestamp += 8589934592;
+      }
+    }
+    return timestamp - offset;
+  }
+  generateIS(audioTrack, videoTrack, timeOffset, accurateTimeOffset) {
+    const audioSamples = audioTrack.samples;
+    const videoSamples = videoTrack.samples;
+    const typeSupported = this.typeSupported;
+    const tracks = {};
+    const _initPTS = this._initPTS;
+    let computePTSDTS = !_initPTS || accurateTimeOffset;
+    let container = 'audio/mp4';
+    let initPTS;
+    let initDTS;
+    let timescale;
+    let trackId = -1;
+    if (computePTSDTS) {
+      initPTS = initDTS = Infinity;
+    }
+    if (audioTrack.config && audioSamples.length) {
+      // let's use audio sampling rate as MP4 time scale.
+      // rationale is that there is a integer nb of audio frames per audio sample (1024 for AAC)
+      // using audio sampling rate here helps having an integer MP4 frame duration
+      // this avoids potential rounding issue and AV sync issue
+      audioTrack.timescale = audioTrack.samplerate;
+      switch (audioTrack.segmentCodec) {
+        case 'mp3':
+          if (typeSupported.mpeg) {
+            // Chrome and Safari
+            container = 'audio/mpeg';
+            audioTrack.codec = '';
+          } else if (typeSupported.mp3) {
+            // Firefox
+            audioTrack.codec = 'mp3';
+          }
+          break;
+        case 'ac3':
+          audioTrack.codec = 'ac-3';
+          break;
+      }
+      tracks.audio = {
+        id: 'audio',
+        container: container,
+        codec: audioTrack.codec,
+        initSegment: audioTrack.segmentCodec === 'mp3' && typeSupported.mpeg ? new Uint8Array(0) : MP4.initSegment([audioTrack]),
+        metadata: {
+          channelCount: audioTrack.channelCount
+        }
+      };
+      if (computePTSDTS) {
+        trackId = audioTrack.id;
+        timescale = audioTrack.inputTimeScale;
+        if (!_initPTS || timescale !== _initPTS.timescale) {
+          // remember first PTS of this demuxing context. for audio, PTS = DTS
+          initPTS = initDTS = this.computeInitPts(audioSamples[0].pts, timescale, timeOffset, 'audio');
+        } else {
+          computePTSDTS = false;
+        }
+      }
+    }
+    if (videoTrack.sps && videoTrack.pps && videoSamples.length) {
+      // let's use input time scale as MP4 video timescale
+      // we use input time scale straight away to avoid rounding issues on frame duration / cts computation
+      videoTrack.timescale = videoTrack.inputTimeScale;
+      tracks.video = {
+        id: 'main',
+        container: 'video/mp4',
+        codec: videoTrack.codec,
+        initSegment: MP4.initSegment([videoTrack]),
+        metadata: {
+          width: videoTrack.width,
+          height: videoTrack.height
+        }
+      };
+      if (computePTSDTS) {
+        trackId = videoTrack.id;
+        timescale = videoTrack.inputTimeScale;
+        if (!_initPTS || timescale !== _initPTS.timescale) {
+          const basePTS = this.getVideoStartPts(videoSamples);
+          const baseDTS = normalizePts(videoSamples[0].dts, basePTS);
+          const videoInitDTS = this.computeInitPts(baseDTS, timescale, timeOffset, 'video');
+          const videoInitPTS = this.computeInitPts(basePTS, timescale, timeOffset, 'video');
+          initDTS = Math.min(initDTS, videoInitDTS);
+          initPTS = Math.min(initPTS, videoInitPTS);
+        } else {
+          computePTSDTS = false;
+        }
+      }
+      this.videoTrackConfig = {
+        width: videoTrack.width,
+        height: videoTrack.height,
+        pixelRatio: videoTrack.pixelRatio
+      };
+    }
+    if (Object.keys(tracks).length) {
+      this.ISGenerated = true;
+      if (computePTSDTS) {
+        if (_initPTS) {
+          this.warn(`Timestamps at playlist time: ${accurateTimeOffset ? '' : '~'}${timeOffset} ${initPTS / timescale} != initPTS: ${_initPTS.baseTime / _initPTS.timescale} (${_initPTS.baseTime}/${_initPTS.timescale}) trackId: ${_initPTS.trackId}`);
+        }
+        this.log(`Found initPTS at playlist time: ${timeOffset} offset: ${initPTS / timescale} (${initPTS}/${timescale}) trackId: ${trackId}`);
+        this._initPTS = {
+          baseTime: initPTS,
+          timescale: timescale,
+          trackId: trackId
+        };
+        this._initDTS = {
+          baseTime: initDTS,
+          timescale: timescale,
+          trackId: trackId
+        };
+      } else {
+        initPTS = timescale = undefined;
+      }
+      return {
+        tracks,
+        initPTS,
+        timescale,
+        trackId
+      };
+    }
+  }
+  remuxVideo(track, timeOffset, contiguous, audioTrackLength) {
+    const timeScale = track.inputTimeScale;
+    const inputSamples = track.samples;
+    const outputSamples = [];
+    const nbSamples = inputSamples.length;
+    const initPTS = this._initPTS;
+    const initTime = initPTS.baseTime * timeScale / initPTS.timescale;
+    let nextVideoTs = this.nextVideoTs;
+    let offset = 8;
+    let mp4SampleDuration = this.videoSampleDuration;
+    let firstDTS;
+    let lastDTS;
+    let minPTS = Number.POSITIVE_INFINITY;
+    let maxPTS = Number.NEGATIVE_INFINITY;
+    let sortSamples = false;
+
+    // if parsed fragment is contiguous with last one, let's use last DTS value as reference
+    if (!contiguous || nextVideoTs === null) {
+      const pts = initTime + timeOffset * timeScale;
+      const cts = inputSamples[0].pts - normalizePts(inputSamples[0].dts, inputSamples[0].pts);
+      if (chromeVersion && nextVideoTs !== null && Math.abs(pts - cts - (nextVideoTs + initTime)) < 15000) {
+        // treat as contigous to adjust samples that would otherwise produce video buffer gaps in Chrome
+        contiguous = true;
+      } else {
+        // if not contiguous, let's use target timeOffset
+        nextVideoTs = pts - cts - initTime;
+      }
+    }
+
+    // PTS is coded on 33bits, and can loop from -2^32 to 2^32
+    // PTSNormalize will make PTS/DTS value monotonic, we use last known DTS value as reference value
+    const nextVideoPts = nextVideoTs + initTime;
+    for (let i = 0; i < nbSamples; i++) {
+      const sample = inputSamples[i];
+      sample.pts = normalizePts(sample.pts, nextVideoPts);
+      sample.dts = normalizePts(sample.dts, nextVideoPts);
+      if (sample.dts < inputSamples[i > 0 ? i - 1 : i].dts) {
+        sortSamples = true;
+      }
+    }
+
+    // sort video samples by DTS then PTS then demux id order
+    if (sortSamples) {
+      inputSamples.sort(function (a, b) {
+        const deltadts = a.dts - b.dts;
+        const deltapts = a.pts - b.pts;
+        return deltadts || deltapts;
+      });
+    }
+
+    // Get first/last DTS
+    firstDTS = inputSamples[0].dts;
+    lastDTS = inputSamples[inputSamples.length - 1].dts;
+
+    // Sample duration (as expected by trun MP4 boxes), should be the delta between sample DTS
+    // set this constant duration as being the avg delta between consecutive DTS.
+    const inputDuration = lastDTS - firstDTS;
+    const averageSampleDuration = inputDuration ? Math.round(inputDuration / (nbSamples - 1)) : mp4SampleDuration || track.inputTimeScale / 30;
+
+    // if fragment are contiguous, detect hole/overlapping between fragments
+    if (contiguous) {
+      // check timestamp continuity across consecutive fragments (this is to remove inter-fragment gap/hole)
+      const delta = firstDTS - nextVideoPts;
+      const foundHole = delta > averageSampleDuration;
+      const foundOverlap = delta < -1;
+      if (foundHole || foundOverlap) {
+        if (foundHole) {
+          this.warn(`${(track.segmentCodec || '').toUpperCase()}: ${toMsFromMpegTsClock(delta, true)} ms (${delta}dts) hole between fragments detected at ${timeOffset.toFixed(3)}`);
+        } else {
+          this.warn(`${(track.segmentCodec || '').toUpperCase()}: ${toMsFromMpegTsClock(-delta, true)} ms (${delta}dts) overlapping between fragments detected at ${timeOffset.toFixed(3)}`);
+        }
+        if (!foundOverlap || nextVideoPts >= inputSamples[0].pts || chromeVersion) {
+          firstDTS = nextVideoPts;
+          const firstPTS = inputSamples[0].pts - delta;
+          if (foundHole) {
+            inputSamples[0].dts = firstDTS;
+            inputSamples[0].pts = firstPTS;
+          } else {
+            let isPTSOrderRetained = true;
+            for (let i = 0; i < inputSamples.length; i++) {
+              if (inputSamples[i].dts > firstPTS && isPTSOrderRetained) {
+                break;
+              }
+              const prevPTS = inputSamples[i].pts;
+              inputSamples[i].dts -= delta;
+              inputSamples[i].pts -= delta;
+
+              // check to see if this sample's PTS order has changed
+              // relative to the next one
+              if (i < inputSamples.length - 1) {
+                const nextSamplePTS = inputSamples[i + 1].pts;
+                const currentSamplePTS = inputSamples[i].pts;
+                const currentOrder = nextSamplePTS <= currentSamplePTS;
+                const prevOrder = nextSamplePTS <= prevPTS;
+                isPTSOrderRetained = currentOrder == prevOrder;
+              }
+            }
+          }
+          this.log(`Video: Initial PTS/DTS adjusted: ${toMsFromMpegTsClock(firstPTS, true)}/${toMsFromMpegTsClock(firstDTS, true)}, delta: ${toMsFromMpegTsClock(delta, true)} ms`);
+        }
+      }
+    }
+    firstDTS = Math.max(0, firstDTS);
+    let nbNalu = 0;
+    let naluLen = 0;
+    let dtsStep = firstDTS;
+    for (let i = 0; i < nbSamples; i++) {
+      // compute total/avc sample length and nb of NAL units
+      const sample = inputSamples[i];
+      const units = sample.units;
+      const nbUnits = units.length;
+      let sampleLen = 0;
+      for (let j = 0; j < nbUnits; j++) {
+        sampleLen += units[j].data.length;
+      }
+      naluLen += sampleLen;
+      nbNalu += nbUnits;
+      sample.length = sampleLen;
+
+      // ensure sample monotonic DTS
+      if (sample.dts < dtsStep) {
+        sample.dts = dtsStep;
+        dtsStep += averageSampleDuration / 4 | 0 || 1;
+      } else {
+        dtsStep = sample.dts;
+      }
+      minPTS = Math.min(sample.pts, minPTS);
+      maxPTS = Math.max(sample.pts, maxPTS);
+    }
+    lastDTS = inputSamples[nbSamples - 1].dts;
+
+    /* concatenate the video data and construct the mdat in place
+      (need 8 more bytes to fill length and mpdat type) */
+    const mdatSize = naluLen + 4 * nbNalu + 8;
+    let mdat;
+    try {
+      mdat = new Uint8Array(mdatSize);
+    } catch (err) {
+      this.observer.emit(Events.ERROR, Events.ERROR, {
+        type: ErrorTypes.MUX_ERROR,
+        details: ErrorDetails.REMUX_ALLOC_ERROR,
+        fatal: false,
+        error: err,
+        bytes: mdatSize,
+        reason: `fail allocating video mdat ${mdatSize}`
+      });
+      return;
+    }
+    const view = new DataView(mdat.buffer);
+    view.setUint32(0, mdatSize);
+    mdat.set(MP4.types.mdat, 4);
+    let stretchedLastFrame = false;
+    let minDtsDelta = Number.POSITIVE_INFINITY;
+    let minPtsDelta = Number.POSITIVE_INFINITY;
+    let maxDtsDelta = Number.NEGATIVE_INFINITY;
+    let maxPtsDelta = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < nbSamples; i++) {
+      const VideoSample = inputSamples[i];
+      const VideoSampleUnits = VideoSample.units;
+      let mp4SampleLength = 0;
+      // convert NALU bitstream to MP4 format (prepend NALU with size field)
+      for (let j = 0, nbUnits = VideoSampleUnits.length; j < nbUnits; j++) {
+        const unit = VideoSampleUnits[j];
+        const unitData = unit.data;
+        const unitDataLen = unit.data.byteLength;
+        view.setUint32(offset, unitDataLen);
+        offset += 4;
+        mdat.set(unitData, offset);
+        offset += unitDataLen;
+        mp4SampleLength += 4 + unitDataLen;
+      }
+
+      // expected sample duration is the Decoding Timestamp diff of consecutive samples
+      let ptsDelta;
+      if (i < nbSamples - 1) {
+        mp4SampleDuration = inputSamples[i + 1].dts - VideoSample.dts;
+        ptsDelta = inputSamples[i + 1].pts - VideoSample.pts;
+      } else {
+        const config = this.config;
+        const lastFrameDuration = i > 0 ? VideoSample.dts - inputSamples[i - 1].dts : averageSampleDuration;
+        ptsDelta = i > 0 ? VideoSample.pts - inputSamples[i - 1].pts : averageSampleDuration;
+        if (config.stretchShortVideoTrack && this.nextAudioTs !== null) {
+          // In some cases, a segment's audio track duration may exceed the video track duration.
+          // Since we've already remuxed audio, and we know how long the audio track is, we look to
+          // see if the delta to the next segment is longer than maxBufferHole.
+          // If so, playback would potentially get stuck, so we artificially inflate
+          // the duration of the last frame to minimize any potential gap between segments.
+          const gapTolerance = Math.floor(config.maxBufferHole * timeScale);
+          const deltaToFrameEnd = (audioTrackLength ? minPTS + audioTrackLength * timeScale : this.nextAudioTs + initTime) - VideoSample.pts;
+          if (deltaToFrameEnd > gapTolerance) {
+            // We subtract lastFrameDuration from deltaToFrameEnd to try to prevent any video
+            // frame overlap. maxBufferHole should be >> lastFrameDuration anyway.
+            mp4SampleDuration = deltaToFrameEnd - lastFrameDuration;
+            if (mp4SampleDuration < 0) {
+              mp4SampleDuration = lastFrameDuration;
+            } else {
+              stretchedLastFrame = true;
+            }
+            this.log(`It is approximately ${deltaToFrameEnd / 90} ms to the next segment; using duration ${mp4SampleDuration / 90} ms for the last video frame.`);
+          } else {
+            mp4SampleDuration = lastFrameDuration;
+          }
+        } else {
+          mp4SampleDuration = lastFrameDuration;
+        }
+      }
+      const compositionTimeOffset = Math.round(VideoSample.pts - VideoSample.dts);
+      minDtsDelta = Math.min(minDtsDelta, mp4SampleDuration);
+      maxDtsDelta = Math.max(maxDtsDelta, mp4SampleDuration);
+      minPtsDelta = Math.min(minPtsDelta, ptsDelta);
+      maxPtsDelta = Math.max(maxPtsDelta, ptsDelta);
+      outputSamples.push(createMp4Sample(VideoSample.key, mp4SampleDuration, mp4SampleLength, compositionTimeOffset));
+    }
+    if (outputSamples.length) {
+      if (chromeVersion) {
+        if (chromeVersion < 70) {
+          // Chrome workaround, mark first sample as being a Random Access Point (keyframe) to avoid sourcebuffer append issue
+          // https://code.google.com/p/chromium/issues/detail?id=229412
+          const flags = outputSamples[0].flags;
+          flags.dependsOn = 2;
+          flags.isNonSync = 0;
+        }
+      } else if (safariWebkitVersion) {
+        // Fix for "CNN special report, with CC" in test-streams (Safari browser only)
+        // Ignore DTS when frame durations are irregular. Safari MSE does not handle this leading to gaps.
+        if (maxPtsDelta - minPtsDelta < maxDtsDelta - minDtsDelta && averageSampleDuration / maxDtsDelta < 0.025 && outputSamples[0].cts === 0) {
+          this.warn('Found irregular gaps in sample duration. Using PTS instead of DTS to determine MP4 sample duration.');
+          let dts = firstDTS;
+          for (let i = 0, len = outputSamples.length; i < len; i++) {
+            const nextDts = dts + outputSamples[i].duration;
+            const pts = dts + outputSamples[i].cts;
+            if (i < len - 1) {
+              const nextPts = nextDts + outputSamples[i + 1].cts;
+              outputSamples[i].duration = nextPts - pts;
+            } else {
+              outputSamples[i].duration = i ? outputSamples[i - 1].duration : averageSampleDuration;
+            }
+            outputSamples[i].cts = 0;
+            dts = nextDts;
+          }
+        }
+      }
+    }
+    // next AVC/HEVC sample DTS should be equal to last sample DTS + last sample duration (in PES timescale)
+    mp4SampleDuration = stretchedLastFrame || !mp4SampleDuration ? averageSampleDuration : mp4SampleDuration;
+    const endDTS = lastDTS + mp4SampleDuration;
+    this.nextVideoTs = nextVideoTs = endDTS - initTime;
+    this.videoSampleDuration = mp4SampleDuration;
+    this.isVideoContiguous = true;
+    const moof = MP4.moof(track.sequenceNumber++, firstDTS, _extends(track, {
+      samples: outputSamples
+    }));
+    const type = 'video';
+    const data = {
+      data1: moof,
+      data2: mdat,
+      startPTS: (minPTS - initTime) / timeScale,
+      endPTS: (maxPTS + mp4SampleDuration - initTime) / timeScale,
+      startDTS: (firstDTS - initTime) / timeScale,
+      endDTS: nextVideoTs / timeScale,
+      type,
+      hasAudio: false,
+      hasVideo: true,
+      nb: outputSamples.length,
+      dropped: track.dropped
+    };
+    track.samples = [];
+    track.dropped = 0;
+    return data;
+  }
+  getSamplesPerFrame(track) {
+    switch (track.segmentCodec) {
+      case 'mp3':
+        return MPEG_AUDIO_SAMPLE_PER_FRAME;
+      case 'ac3':
+        return AC3_SAMPLES_PER_FRAME;
+      default:
+        return AAC_SAMPLES_PER_FRAME;
+    }
+  }
+  remuxAudio(track, timeOffset, contiguous, accurateTimeOffset, videoTimeOffset) {
+    const inputTimeScale = track.inputTimeScale;
+    const mp4timeScale = track.samplerate ? track.samplerate : inputTimeScale;
+    const scaleFactor = inputTimeScale / mp4timeScale;
+    const mp4SampleDuration = this.getSamplesPerFrame(track);
+    const inputSampleDuration = mp4SampleDuration * scaleFactor;
+    const initPTS = this._initPTS;
+    const rawMPEG = track.segmentCodec === 'mp3' && this.typeSupported.mpeg;
+    const outputSamples = [];
+    const alignedWithVideo = videoTimeOffset !== undefined;
+    let inputSamples = track.samples;
+    let offset = rawMPEG ? 0 : 8;
+    let nextAudioTs = this.nextAudioTs || -1;
+
+    // window.audioSamples ? window.audioSamples.push(inputSamples.map(s => s.pts)) : (window.audioSamples = [inputSamples.map(s => s.pts)]);
+
+    // for audio samples, also consider consecutive fragments as being contiguous (even if a level switch occurs),
+    // for sake of clarity:
+    // consecutive fragments are frags with
+    //  - less than 100ms gaps between new time offset (if accurate) and next expected PTS OR
+    //  - less than 20 audio frames distance
+    // contiguous fragments are consecutive fragments from same quality level (same level, new SN = old SN + 1)
+    // this helps ensuring audio continuity
+    // and this also avoids audio glitches/cut when switching quality, or reporting wrong duration on first audio frame
+    const initTime = initPTS.baseTime * inputTimeScale / initPTS.timescale;
+    const timeOffsetMpegTS = initTime + timeOffset * inputTimeScale;
+    this.isAudioContiguous = contiguous = contiguous || inputSamples.length && nextAudioTs > 0 && (accurateTimeOffset && Math.abs(timeOffsetMpegTS - (nextAudioTs + initTime)) < 9000 || Math.abs(normalizePts(inputSamples[0].pts, timeOffsetMpegTS) - (nextAudioTs + initTime)) < 20 * inputSampleDuration);
+
+    // compute normalized PTS
+    inputSamples.forEach(function (sample) {
+      sample.pts = normalizePts(sample.pts, timeOffsetMpegTS);
+    });
+    if (!contiguous || nextAudioTs < 0) {
+      const sampleCount = inputSamples.length;
+      // filter out sample with negative PTS that are not playable anyway
+      // if we don't remove these negative samples, they will shift all audio samples forward.
+      // leading to audio overlap between current / next fragment
+      inputSamples = inputSamples.filter(sample => sample.pts >= 0);
+      if (sampleCount !== inputSamples.length) {
+        this.warn(`Removed ${inputSamples.length - sampleCount} of ${sampleCount} samples (initPTS ${initTime} / ${inputTimeScale})`);
+      }
+
+      // in case all samples have negative PTS, and have been filtered out, return now
+      if (!inputSamples.length) {
+        return;
+      }
+      if (videoTimeOffset === 0) {
+        // Set the start to match video so that start gaps larger than inputSampleDuration are filled with silence
+        nextAudioTs = 0;
+      } else if (accurateTimeOffset && !alignedWithVideo) {
+        // When not seeking, not live, and LevelDetails.PTSKnown, use fragment start as predicted next audio PTS
+        nextAudioTs = Math.max(0, timeOffsetMpegTS - initTime);
+      } else {
+        // if frags are not contiguous and if we cant trust time offset, let's use first sample PTS as next audio PTS
+        nextAudioTs = inputSamples[0].pts - initTime;
+      }
+    }
+
+    // If the audio track is missing samples, the frames seem to get "left-shifted" within the
+    // resulting mp4 segment, causing sync issues and leaving gaps at the end of the audio segment.
+    // In an effort to prevent this from happening, we inject frames here where there are gaps.
+    // When possible, we inject a silent frame; when that's not possible, we duplicate the last
+    // frame.
+
+    if (track.segmentCodec === 'aac') {
+      const maxAudioFramesDrift = this.config.maxAudioFramesDrift;
+      for (let i = 0, nextPts = nextAudioTs + initTime; i < inputSamples.length; i++) {
+        // First, let's see how far off this frame is from where we expect it to be
+        const sample = inputSamples[i];
+        const pts = sample.pts;
+        const delta = pts - nextPts;
+        const duration = Math.abs(1000 * delta / inputTimeScale);
+
+        // When remuxing with video, if we're overlapping by more than a duration, drop this sample to stay in sync
+        if (delta <= -maxAudioFramesDrift * inputSampleDuration && alignedWithVideo) {
+          if (i === 0) {
+            this.warn(`Audio frame @ ${(pts / inputTimeScale).toFixed(3)}s overlaps marker by ${Math.round(1000 * delta / inputTimeScale)} ms.`);
+            this.nextAudioTs = nextAudioTs = pts - initTime;
+            nextPts = pts;
+          }
+        } // eslint-disable-line brace-style
+
+        // Insert missing frames if:
+        // 1: We're more than maxAudioFramesDrift frame away
+        // 2: Not more than MAX_SILENT_FRAME_DURATION away
+        // 3: currentTime (aka nextPtsNorm) is not 0
+        // 4: remuxing with video (videoTimeOffset !== undefined)
+        else if (delta >= maxAudioFramesDrift * inputSampleDuration && duration < MAX_SILENT_FRAME_DURATION && alignedWithVideo) {
+          let missing = Math.round(delta / inputSampleDuration);
+          // Adjust nextPts so that silent samples are aligned with media pts. This will prevent media samples from
+          // later being shifted if nextPts is based on timeOffset and delta is not a multiple of inputSampleDuration.
+          nextPts = pts - missing * inputSampleDuration;
+          while (nextPts < 0 && missing && inputSampleDuration) {
+            missing--;
+            nextPts += inputSampleDuration;
+          }
+          if (i === 0) {
+            this.nextAudioTs = nextAudioTs = nextPts - initTime;
+          }
+          this.warn(`Injecting ${missing} audio frames @ ${((nextPts - initTime) / inputTimeScale).toFixed(3)}s due to ${Math.round(1000 * delta / inputTimeScale)} ms gap.`);
+          for (let j = 0; j < missing; j++) {
+            let fillFrame = AAC.getSilentFrame(track.parsedCodec || track.manifestCodec || track.codec, track.channelCount);
+            if (!fillFrame) {
+              this.log('Unable to get silent frame for given audio codec; duplicating last frame instead.');
+              fillFrame = sample.unit.subarray();
+            }
+            inputSamples.splice(i, 0, {
+              unit: fillFrame,
+              pts: nextPts
+            });
+            nextPts += inputSampleDuration;
+            i++;
+          }
+        }
+        sample.pts = nextPts;
+        nextPts += inputSampleDuration;
+      }
+    }
+    let firstPTS = null;
+    let lastPTS = null;
+    let mdat;
+    let mdatSize = 0;
+    let sampleLength = inputSamples.length;
+    while (sampleLength--) {
+      mdatSize += inputSamples[sampleLength].unit.byteLength;
+    }
+    for (let j = 0, _nbSamples = inputSamples.length; j < _nbSamples; j++) {
+      const audioSample = inputSamples[j];
+      const unit = audioSample.unit;
+      let pts = audioSample.pts;
+      if (lastPTS !== null) {
+        // If we have more than one sample, set the duration of the sample to the "real" duration; the PTS diff with
+        // the previous sample
+        const prevSample = outputSamples[j - 1];
+        prevSample.duration = Math.round((pts - lastPTS) / scaleFactor);
+      } else {
+        if (contiguous && track.segmentCodec === 'aac') {
+          // set PTS/DTS to expected PTS/DTS
+          pts = nextAudioTs + initTime;
+        }
+        // remember first PTS of our audioSamples
+        firstPTS = pts;
+        if (mdatSize > 0) {
+          /* concatenate the audio data and construct the mdat in place
+            (need 8 more bytes to fill length and mdat type) */
+          mdatSize += offset;
+          try {
+            mdat = new Uint8Array(mdatSize);
+          } catch (err) {
+            this.observer.emit(Events.ERROR, Events.ERROR, {
+              type: ErrorTypes.MUX_ERROR,
+              details: ErrorDetails.REMUX_ALLOC_ERROR,
+              fatal: false,
+              error: err,
+              bytes: mdatSize,
+              reason: `fail allocating audio mdat ${mdatSize}`
+            });
+            return;
+          }
+          if (!rawMPEG) {
+            const view = new DataView(mdat.buffer);
+            view.setUint32(0, mdatSize);
+            mdat.set(MP4.types.mdat, 4);
+          }
+        } else {
+          // no audio samples
+          return;
+        }
+      }
+      mdat.set(unit, offset);
+      const unitLen = unit.byteLength;
+      offset += unitLen;
+      // Default the sample's duration to the computed mp4SampleDuration, which will either be 1024 for AAC or 1152 for MPEG
+      // In the case that we have 1 sample, this will be the duration. If we have more than one sample, the duration
+      // becomes the PTS diff with the previous sample
+      outputSamples.push(createMp4Sample(true, mp4SampleDuration, unitLen, 0));
+      lastPTS = pts;
+    }
+
+    // We could end up with no audio samples if all input samples were overlapping with the previously remuxed ones
+    const nbSamples = outputSamples.length;
+    if (!nbSamples) {
+      return;
+    }
+
+    // The next audio sample PTS should be equal to last sample PTS + duration
+    const lastSample = outputSamples[outputSamples.length - 1];
+    nextAudioTs = lastPTS - initTime;
+    this.nextAudioTs = nextAudioTs + scaleFactor * lastSample.duration;
+
+    // Set the track samples from inputSamples to outputSamples before remuxing
+    const moof = rawMPEG ? new Uint8Array(0) : MP4.moof(track.sequenceNumber++, firstPTS / scaleFactor, _extends({}, track, {
+      samples: outputSamples
+    }));
+
+    // Clear the track samples. This also clears the samples array in the demuxer, since the reference is shared
+    track.samples = [];
+    const start = (firstPTS - initTime) / inputTimeScale;
+    const end = this.nextAudioTs / inputTimeScale;
+    const type = 'audio';
+    const audioData = {
+      data1: moof,
+      data2: mdat,
+      startPTS: start,
+      endPTS: end,
+      startDTS: start,
+      endDTS: end,
+      type,
+      hasAudio: true,
+      hasVideo: false,
+      nb: nbSamples
+    };
+    this.isAudioContiguous = true;
+    return audioData;
+  }
+}
+function normalizePts(value, reference) {
+  let offset;
+  if (reference === null) {
+    return value;
+  }
+  if (reference < value) {
+    // - 2^33
+    offset = -8589934592;
+  } else {
+    // + 2^33
+    offset = 8589934592;
+  }
+  /* PTS is 33bit (from 0 to 2^33 -1)
+    if diff between value and reference is bigger than half of the amplitude (2^32) then it means that
+    PTS looping occured. fill the gap */
+  while (Math.abs(value - reference) > 4294967296) {
+    value += offset;
+  }
+  return value;
+}
+function findKeyframeIndex(samples) {
+  for (let i = 0; i < samples.length; i++) {
+    if (samples[i].key) {
+      return i;
+    }
+  }
+  return -1;
+}
+function flushTextTrackMetadataCueSamples(track, timeOffset, initPTS, initDTS) {
+  const length = track.samples.length;
+  if (!length) {
+    return;
+  }
+  const inputTimeScale = track.inputTimeScale;
+  for (let index = 0; index < length; index++) {
+    const sample = track.samples[index];
+    // setting id3 pts, dts to relative time
+    // using this._initPTS and this._initDTS to calculate relative time
+    sample.pts = normalizePts(sample.pts - initPTS.baseTime * inputTimeScale / initPTS.timescale, timeOffset * inputTimeScale) / inputTimeScale;
+    sample.dts = normalizePts(sample.dts - initDTS.baseTime * inputTimeScale / initDTS.timescale, timeOffset * inputTimeScale) / inputTimeScale;
+  }
+  const samples = track.samples;
+  track.samples = [];
+  return {
+    samples
+  };
+}
+function flushTextTrackUserdataCueSamples(track, timeOffset, initPTS) {
+  const length = track.samples.length;
+  if (!length) {
+    return;
+  }
+  const inputTimeScale = track.inputTimeScale;
+  for (let index = 0; index < length; index++) {
+    const sample = track.samples[index];
+    // setting text pts, dts to relative time
+    // using this._initPTS and this._initDTS to calculate relative time
+    sample.pts = normalizePts(sample.pts - initPTS.baseTime * inputTimeScale / initPTS.timescale, timeOffset * inputTimeScale) / inputTimeScale;
+  }
+  track.samples.sort((a, b) => a.pts - b.pts);
+  const samples = track.samples;
+  track.samples = [];
+  return {
+    samples
+  };
+}
+
+class PassThroughRemuxer extends Logger {
+  constructor(observer, config, typeSupported, logger) {
+    super('passthrough-remuxer', logger);
+    this.emitInitSegment = false;
+    this.audioCodec = void 0;
+    this.videoCodec = void 0;
+    this.initData = void 0;
+    this.initPTS = null;
+    this.initTracks = void 0;
+    this.lastEndTime = null;
+    this.isVideoContiguous = false;
+  }
+  destroy() {}
+  resetTimeStamp(defaultInitPTS) {
+    this.lastEndTime = null;
+    const initPTS = this.initPTS;
+    if (initPTS && defaultInitPTS) {
+      if (initPTS.baseTime === defaultInitPTS.baseTime && initPTS.timescale === defaultInitPTS.timescale) {
+        return;
+      }
+    }
+    this.initPTS = defaultInitPTS;
+  }
+  resetNextTimestamp() {
+    this.isVideoContiguous = false;
+    this.lastEndTime = null;
+  }
+  resetInitSegment(initSegment, audioCodec, videoCodec, decryptdata) {
+    this.audioCodec = audioCodec;
+    this.videoCodec = videoCodec;
+    this.generateInitSegment(initSegment, decryptdata);
+    this.emitInitSegment = true;
+  }
+  generateInitSegment(initSegment, decryptdata) {
+    let {
+      audioCodec,
+      videoCodec
+    } = this;
+    if (!(initSegment != null && initSegment.byteLength)) {
+      this.initTracks = undefined;
+      this.initData = undefined;
+      return;
+    }
+    const {
+      audio,
+      video
+    } = this.initData = parseInitSegment(initSegment);
+    if (decryptdata) {
+      patchEncyptionData(initSegment, decryptdata);
+    } else {
+      const eitherTrack = audio || video;
+      if (eitherTrack != null && eitherTrack.encrypted) {
+        this.warn(`Init segment with encrypted track with has no key ("${eitherTrack.codec}")!`);
+      }
+    }
+
+    // Get codec from initSegment
+    if (audio) {
+      audioCodec = getParsedTrackCodec(audio, ElementaryStreamTypes.AUDIO, this);
+    }
+    if (video) {
+      videoCodec = getParsedTrackCodec(video, ElementaryStreamTypes.VIDEO, this);
+    }
+    const tracks = {};
+    if (audio && video) {
+      tracks.audiovideo = {
+        container: 'video/mp4',
+        codec: audioCodec + ',' + videoCodec,
+        supplemental: video.supplemental,
+        encrypted: video.encrypted,
+        initSegment,
+        id: 'main'
+      };
+    } else if (audio) {
+      tracks.audio = {
+        container: 'audio/mp4',
+        codec: audioCodec,
+        encrypted: audio.encrypted,
+        initSegment,
+        id: 'audio'
+      };
+    } else if (video) {
+      tracks.video = {
+        container: 'video/mp4',
+        codec: videoCodec,
+        supplemental: video.supplemental,
+        encrypted: video.encrypted,
+        initSegment,
+        id: 'main'
+      };
+    } else {
+      this.warn('initSegment does not contain moov or trak boxes.');
+    }
+    this.initTracks = tracks;
+  }
+  remux(audioTrack, videoTrack, id3Track, textTrack, timeOffset, accurateTimeOffset) {
+    var _initData, _initData2;
+    let {
+      initPTS,
+      lastEndTime
+    } = this;
+    const result = {
+      audio: undefined,
+      video: undefined,
+      text: textTrack,
+      id3: id3Track,
+      initSegment: undefined
+    };
+
+    // If we haven't yet set a lastEndDTS, or it was reset, set it to the provided timeOffset. We want to use the
+    // lastEndDTS over timeOffset whenever possible; during progressive playback, the media source will not update
+    // the media duration (which is what timeOffset is provided as) before we need to process the next chunk.
+    if (!isFiniteNumber(lastEndTime)) {
+      lastEndTime = this.lastEndTime = timeOffset || 0;
+    }
+
+    // The binary segment data is added to the videoTrack in the mp4demuxer. We don't check to see if the data is only
+    // audio or video (or both); adding it to video was an arbitrary choice.
+    const data = videoTrack.samples;
+    if (!data.length) {
+      return result;
+    }
+    const initSegment = {
+      initPTS: undefined,
+      timescale: undefined,
+      trackId: undefined
+    };
+    let initData = this.initData;
+    if (!((_initData = initData) != null && _initData.length)) {
+      this.generateInitSegment(data);
+      initData = this.initData;
+    }
+    if (!((_initData2 = initData) != null && _initData2.length)) {
+      // We can't remux if the initSegment could not be generated
+      this.warn('Failed to generate initSegment.');
+      return result;
+    }
+    if (this.emitInitSegment) {
+      initSegment.tracks = this.initTracks;
+      this.emitInitSegment = false;
+    }
+    const trackSampleData = getSampleData(data, initData, this);
+    const audioSampleTimestamps = initData.audio ? trackSampleData[initData.audio.id] : null;
+    const videoSampleTimestamps = initData.video ? trackSampleData[initData.video.id] : null;
+    const videoStartTime = toStartEndOrDefault(videoSampleTimestamps, Infinity);
+    const audioStartTime = toStartEndOrDefault(audioSampleTimestamps, Infinity);
+    const videoEndTime = toStartEndOrDefault(videoSampleTimestamps, 0, true);
+    const audioEndTime = toStartEndOrDefault(audioSampleTimestamps, 0, true);
+    let decodeTime = timeOffset;
+    let duration = 0;
+    const syncOnAudio = audioSampleTimestamps && (!videoSampleTimestamps || !initPTS && audioStartTime < videoStartTime || initPTS && initPTS.trackId === initData.audio.id);
+    const baseOffsetSamples = syncOnAudio ? audioSampleTimestamps : videoSampleTimestamps;
+    if (baseOffsetSamples) {
+      const timescale = baseOffsetSamples.timescale;
+      const baseTime = baseOffsetSamples.start - timeOffset * timescale;
+      const trackId = syncOnAudio ? initData.audio.id : initData.video.id;
+      decodeTime = baseOffsetSamples.start / timescale;
+      duration = syncOnAudio ? audioEndTime - audioStartTime : videoEndTime - videoStartTime;
+      if ((accurateTimeOffset || !initPTS) && (isInvalidInitPts(initPTS, decodeTime, timeOffset, duration) || timescale !== initPTS.timescale)) {
+        if (initPTS) {
+          this.warn(`Timestamps at playlist time: ${accurateTimeOffset ? '' : '~'}${timeOffset} ${baseTime / timescale} != initPTS: ${initPTS.baseTime / initPTS.timescale} (${initPTS.baseTime}/${initPTS.timescale}) trackId: ${initPTS.trackId}`);
+        }
+        this.log(`Found initPTS at playlist time: ${timeOffset} offset: ${decodeTime - timeOffset} (${baseTime}/${timescale}) trackId: ${trackId}`);
+        initPTS = null;
+        initSegment.initPTS = baseTime;
+        initSegment.timescale = timescale;
+        initSegment.trackId = trackId;
+      }
+    } else {
+      this.warn(`No audio or video samples found for initPTS at playlist time: ${timeOffset}`);
+    }
+    if (!initPTS) {
+      if (!initSegment.timescale || initSegment.trackId === undefined || initSegment.initPTS === undefined) {
+        this.warn('Could not set initPTS');
+        initSegment.initPTS = decodeTime;
+        initSegment.timescale = 1;
+        initSegment.trackId = -1;
+      }
+      this.initPTS = initPTS = {
+        baseTime: initSegment.initPTS,
+        timescale: initSegment.timescale,
+        trackId: initSegment.trackId
+      };
+    } else {
+      initSegment.initPTS = initPTS.baseTime;
+      initSegment.timescale = initPTS.timescale;
+      initSegment.trackId = initPTS.trackId;
+    }
+    const startTime = decodeTime - initPTS.baseTime / initPTS.timescale;
+    const endTime = startTime + duration;
+    if (duration > 0) {
+      this.lastEndTime = endTime;
+    } else {
+      this.warn('Duration parsed from mp4 should be greater than zero');
+      this.resetNextTimestamp();
+    }
+    const hasAudio = !!initData.audio;
+    const hasVideo = !!initData.video;
+    let type = '';
+    if (hasAudio) {
+      type += 'audio';
+    }
+    if (hasVideo) {
+      type += 'video';
+    }
+    const encrypted = (initData.audio ? initData.audio.encrypted : false) || (initData.video ? initData.video.encrypted : false);
+    const track = {
+      data1: data,
+      startPTS: startTime,
+      startDTS: startTime,
+      endPTS: endTime,
+      endDTS: endTime,
+      type,
+      hasAudio,
+      hasVideo,
+      nb: 1,
+      dropped: 0,
+      encrypted
+    };
+    result.audio = hasAudio && !hasVideo ? track : undefined;
+    result.video = hasVideo ? track : undefined;
+    const videoSampleCount = videoSampleTimestamps == null ? void 0 : videoSampleTimestamps.sampleCount;
+    if (videoSampleCount) {
+      const firstKeyFrame = videoSampleTimestamps.keyFrameIndex;
+      const independent = firstKeyFrame !== -1;
+      track.nb = videoSampleCount;
+      track.dropped = firstKeyFrame === 0 || this.isVideoContiguous ? 0 : independent ? firstKeyFrame : videoSampleCount;
+      track.independent = independent;
+      track.firstKeyFrame = firstKeyFrame;
+      if (independent && videoSampleTimestamps.keyFrameStart) {
+        track.firstKeyFramePTS = (videoSampleTimestamps.keyFrameStart - initPTS.baseTime) / initPTS.timescale;
+      }
+      if (!this.isVideoContiguous) {
+        result.independent = independent;
+      }
+      this.isVideoContiguous || (this.isVideoContiguous = independent);
+      if (track.dropped) {
+        this.warn(`fmp4 does not start with IDR: firstIDR ${firstKeyFrame}/${videoSampleCount} dropped: ${track.dropped} start: ${track.firstKeyFramePTS || 'NA'}`);
+      }
+    }
+    result.initSegment = initSegment;
+    result.id3 = flushTextTrackMetadataCueSamples(id3Track, timeOffset, initPTS, initPTS);
+    if (textTrack.samples.length) {
+      result.text = flushTextTrackUserdataCueSamples(textTrack, timeOffset, initPTS);
+    }
+    return result;
+  }
+}
+function toStartEndOrDefault(trackTimes, defaultValue, end = false) {
+  return (trackTimes == null ? void 0 : trackTimes.start) !== undefined ? (trackTimes.start + (end ? trackTimes.duration : 0)) / trackTimes.timescale : defaultValue;
+}
+function isInvalidInitPts(initPTS, startDTS, timeOffset, duration) {
+  if (initPTS === null) {
+    return true;
+  }
+  // InitPTS is invalid when distance from program would be more than segment duration or a minimum of one second
+  const minDuration = Math.max(duration, 1);
+  const startTime = startDTS - initPTS.baseTime / initPTS.timescale;
+  return Math.abs(startTime - timeOffset) > minDuration;
+}
+function getParsedTrackCodec(track, type, logger) {
+  const parsedCodec = track.codec;
+  if (parsedCodec && parsedCodec.length > 4) {
+    return parsedCodec;
+  }
+  if (type === ElementaryStreamTypes.AUDIO) {
+    if (parsedCodec === 'ec-3' || parsedCodec === 'ac-3' || parsedCodec === 'alac') {
+      return parsedCodec;
+    }
+    if (parsedCodec === 'fLaC' || parsedCodec === 'Opus') {
+      // Opting not to get `preferManagedMediaSource` from player config for isSupported() check for simplicity
+      const preferManagedMediaSource = false;
+      return getCodecCompatibleName(parsedCodec, preferManagedMediaSource);
+    }
+    logger.warn(`Unhandled audio codec "${parsedCodec}" in mp4 MAP`);
+    return parsedCodec || 'mp4a';
+  }
+  // Provide defaults based on codec type
+  // This allows for some playback of some fmp4 playlists without CODECS defined in manifest
+  logger.warn(`Unhandled video codec "${parsedCodec}" in mp4 MAP`);
+  return parsedCodec || 'avc1';
+}
+
+let now;
+// performance.now() not available on WebWorker, at least on Safari Desktop
+try {
+  now = self.performance.now.bind(self.performance);
+} catch (err) {
+  now = Date.now;
+}
+const muxConfig = [{
+  demux: MP4Demuxer,
+  remux: PassThroughRemuxer
+}, {
+  demux: TSDemuxer,
+  remux: MP4Remuxer
+}, {
+  demux: AACDemuxer,
+  remux: MP4Remuxer
+}, {
+  demux: MP3Demuxer,
+  remux: MP4Remuxer
+}];
+{
+  muxConfig.splice(2, 0, {
+    demux: AC3Demuxer,
+    remux: MP4Remuxer
+  });
+}
+class Transmuxer {
+  constructor(observer, typeSupported, config, vendor, id, logger) {
+    this.asyncResult = false;
+    this.logger = void 0;
+    this.observer = void 0;
+    this.typeSupported = void 0;
+    this.config = void 0;
+    this.id = void 0;
+    this.demuxer = void 0;
+    this.remuxer = void 0;
+    this.decrypter = void 0;
+    this.probe = void 0;
+    this.decryptionPromise = null;
+    this.transmuxConfig = void 0;
+    this.currentTransmuxState = void 0;
+    this.observer = observer;
+    this.typeSupported = typeSupported;
+    this.config = config;
+    this.id = id;
+    this.logger = logger;
+  }
+  configure(transmuxConfig) {
+    this.transmuxConfig = transmuxConfig;
+    if (this.decrypter) {
+      this.decrypter.reset();
+    }
+  }
+  push(data, decryptdata, chunkMeta, state) {
+    const stats = chunkMeta.transmuxing;
+    stats.executeStart = now();
+    let uintData = new Uint8Array(data);
+    const {
+      currentTransmuxState,
+      transmuxConfig
+    } = this;
+    if (state) {
+      this.currentTransmuxState = state;
+    }
+    const {
+      contiguous,
+      discontinuity,
+      trackSwitch,
+      accurateTimeOffset,
+      timeOffset,
+      initSegmentChange
+    } = state || currentTransmuxState;
+    const {
+      audioCodec,
+      videoCodec,
+      defaultInitPts,
+      duration,
+      initSegmentData
+    } = transmuxConfig;
+    const keyData = getEncryptionType(uintData, decryptdata);
+    if (keyData && isFullSegmentEncryption(keyData.method)) {
+      const decrypter = this.getDecrypter();
+      const aesMode = getAesModeFromFullSegmentMethod(keyData.method);
+
+      // Software decryption is synchronous; webCrypto is not
+      if (decrypter.isSync()) {
+        // Software decryption is progressive. Progressive decryption may not return a result on each call. Any cached
+        // data is handled in the flush() call
+        let decryptedData = decrypter.softwareDecrypt(uintData, keyData.key.buffer, keyData.iv.buffer, aesMode);
+        // For Low-Latency HLS Parts, decrypt in place, since part parsing is expected on push progress
+        const loadingParts = chunkMeta.part > -1;
+        if (loadingParts) {
+          const _data = decrypter.flush();
+          decryptedData = _data ? _data.buffer : _data;
+        }
+        if (!decryptedData) {
+          stats.executeEnd = now();
+          return emptyResult(chunkMeta);
+        }
+        uintData = new Uint8Array(decryptedData);
+      } else {
+        this.asyncResult = true;
+        this.decryptionPromise = decrypter.webCryptoDecrypt(uintData, keyData.key.buffer, keyData.iv.buffer, aesMode).then(decryptedData => {
+          // Calling push here is important; if flush() is called while this is still resolving, this ensures that
+          // the decrypted data has been transmuxed
+          const result = this.push(decryptedData, null, chunkMeta);
+          this.decryptionPromise = null;
+          return result;
+        });
+        return this.decryptionPromise;
+      }
+    }
+    const resetMuxers = this.needsProbing(discontinuity, trackSwitch);
+    if (resetMuxers) {
+      const error = this.configureTransmuxer(uintData);
+      if (error) {
+        this.logger.warn(`[transmuxer] ${error.message}`);
+        this.observer.emit(Events.ERROR, Events.ERROR, {
+          type: ErrorTypes.MEDIA_ERROR,
+          details: ErrorDetails.FRAG_PARSING_ERROR,
+          fatal: false,
+          error,
+          reason: error.message
+        });
+        stats.executeEnd = now();
+        return emptyResult(chunkMeta);
+      }
+    }
+    if (discontinuity || trackSwitch || initSegmentChange || resetMuxers) {
+      this.resetInitSegment(initSegmentData, audioCodec, videoCodec, duration, decryptdata);
+    }
+    if (discontinuity || initSegmentChange || resetMuxers) {
+      this.resetInitialTimestamp(defaultInitPts);
+    }
+    if (!contiguous) {
+      this.resetContiguity();
+    }
+    const result = this.transmux(uintData, keyData, timeOffset, accurateTimeOffset, chunkMeta);
+    this.asyncResult = isPromise(result);
+    const currentState = this.currentTransmuxState;
+    currentState.contiguous = true;
+    currentState.discontinuity = false;
+    currentState.trackSwitch = false;
+    stats.executeEnd = now();
+    return result;
+  }
+
+  // Due to data caching, flush calls can produce more than one TransmuxerResult (hence the Array type)
+  flush(chunkMeta) {
+    const stats = chunkMeta.transmuxing;
+    stats.executeStart = now();
+    const {
+      decrypter,
+      currentTransmuxState,
+      decryptionPromise
+    } = this;
+    if (decryptionPromise) {
+      this.asyncResult = true;
+      // Upon resolution, the decryption promise calls push() and returns its TransmuxerResult up the stack. Therefore
+      // only flushing is required for async decryption
+      return decryptionPromise.then(() => {
+        return this.flush(chunkMeta);
+      });
+    }
+    const transmuxResults = [];
+    const {
+      timeOffset
+    } = currentTransmuxState;
+    if (decrypter) {
+      // The decrypter may have data cached, which needs to be demuxed. In this case we'll have two TransmuxResults
+      // This happens in the case that we receive only 1 push call for a segment (either for non-progressive downloads,
+      // or for progressive downloads with small segments)
+      const decryptedData = decrypter.flush();
+      if (decryptedData) {
+        // Push always returns a TransmuxerResult if decryptdata is null
+        transmuxResults.push(this.push(decryptedData.buffer, null, chunkMeta));
+      }
+    }
+    const {
+      demuxer,
+      remuxer
+    } = this;
+    if (!demuxer || !remuxer) {
+      // If probing failed, then Hls.js has been given content its not able to handle
+      stats.executeEnd = now();
+      const emptyResults = [emptyResult(chunkMeta)];
+      if (this.asyncResult) {
+        return Promise.resolve(emptyResults);
+      }
+      return emptyResults;
+    }
+    const demuxResultOrPromise = demuxer.flush(timeOffset);
+    if (isPromise(demuxResultOrPromise)) {
+      this.asyncResult = true;
+      // Decrypt final SAMPLE-AES samples
+      return demuxResultOrPromise.then(demuxResult => {
+        this.flushRemux(transmuxResults, demuxResult, chunkMeta);
+        return transmuxResults;
+      });
+    }
+    this.flushRemux(transmuxResults, demuxResultOrPromise, chunkMeta);
+    if (this.asyncResult) {
+      return Promise.resolve(transmuxResults);
+    }
+    return transmuxResults;
+  }
+  flushRemux(transmuxResults, demuxResult, chunkMeta) {
+    const {
+      audioTrack,
+      videoTrack,
+      id3Track,
+      textTrack
+    } = demuxResult;
+    const {
+      accurateTimeOffset,
+      timeOffset
+    } = this.currentTransmuxState;
+    this.logger.log(`[transmuxer.ts]: Flushed ${this.id} sn: ${chunkMeta.sn}${chunkMeta.part > -1 ? ' part: ' + chunkMeta.part : ''} of ${this.id === PlaylistLevelType.MAIN ? 'level' : 'track'} ${chunkMeta.level}`);
+    const remuxResult = this.remuxer.remux(audioTrack, videoTrack, id3Track, textTrack, timeOffset, accurateTimeOffset, true, this.id);
+    transmuxResults.push({
+      remuxResult,
+      chunkMeta
+    });
+    chunkMeta.transmuxing.executeEnd = now();
+  }
+  resetInitialTimestamp(defaultInitPts) {
+    const {
+      demuxer,
+      remuxer
+    } = this;
+    if (!demuxer || !remuxer) {
+      return;
+    }
+    demuxer.resetTimeStamp(defaultInitPts);
+    remuxer.resetTimeStamp(defaultInitPts);
+  }
+  resetContiguity() {
+    const {
+      demuxer,
+      remuxer
+    } = this;
+    if (!demuxer || !remuxer) {
+      return;
+    }
+    demuxer.resetContiguity();
+    remuxer.resetNextTimestamp();
+  }
+  resetInitSegment(initSegmentData, audioCodec, videoCodec, trackDuration, decryptdata) {
+    const {
+      demuxer,
+      remuxer
+    } = this;
+    if (!demuxer || !remuxer) {
+      return;
+    }
+    demuxer.resetInitSegment(initSegmentData, audioCodec, videoCodec, trackDuration);
+    remuxer.resetInitSegment(initSegmentData, audioCodec, videoCodec, decryptdata);
+  }
+  destroy() {
+    if (this.demuxer) {
+      this.demuxer.destroy();
+      this.demuxer = undefined;
+    }
+    if (this.remuxer) {
+      this.remuxer.destroy();
+      this.remuxer = undefined;
+    }
+  }
+  transmux(data, keyData, timeOffset, accurateTimeOffset, chunkMeta) {
+    let result;
+    if (keyData && keyData.method === 'SAMPLE-AES') {
+      result = this.transmuxSampleAes(data, keyData, timeOffset, accurateTimeOffset, chunkMeta);
+    } else {
+      result = this.transmuxUnencrypted(data, timeOffset, accurateTimeOffset, chunkMeta);
+    }
+    return result;
+  }
+  transmuxUnencrypted(data, timeOffset, accurateTimeOffset, chunkMeta) {
+    const {
+      audioTrack,
+      videoTrack,
+      id3Track,
+      textTrack
+    } = this.demuxer.demux(data, timeOffset, false, !this.config.progressive);
+    const remuxResult = this.remuxer.remux(audioTrack, videoTrack, id3Track, textTrack, timeOffset, accurateTimeOffset, false, this.id);
+    return {
+      remuxResult,
+      chunkMeta
+    };
+  }
+  transmuxSampleAes(data, decryptData, timeOffset, accurateTimeOffset, chunkMeta) {
+    return this.demuxer.demuxSampleAes(data, decryptData, timeOffset).then(demuxResult => {
+      const remuxResult = this.remuxer.remux(demuxResult.audioTrack, demuxResult.videoTrack, demuxResult.id3Track, demuxResult.textTrack, timeOffset, accurateTimeOffset, false, this.id);
+      return {
+        remuxResult,
+        chunkMeta
+      };
+    });
+  }
+  configureTransmuxer(data) {
+    const {
+      config,
+      observer,
+      typeSupported
+    } = this;
+    // probe for content type
+    let mux;
+    for (let i = 0, len = muxConfig.length; i < len; i++) {
+      var _muxConfig$i$demux;
+      if ((_muxConfig$i$demux = muxConfig[i].demux) != null && _muxConfig$i$demux.probe(data, this.logger)) {
+        mux = muxConfig[i];
+        break;
+      }
+    }
+    if (!mux) {
+      return new Error('Failed to find demuxer by probing fragment data');
+    }
+    // so let's check that current remuxer and demuxer are still valid
+    const demuxer = this.demuxer;
+    const remuxer = this.remuxer;
+    const Remuxer = mux.remux;
+    const Demuxer = mux.demux;
+    if (!remuxer || !(remuxer instanceof Remuxer)) {
+      this.remuxer = new Remuxer(observer, config, typeSupported, this.logger);
+    }
+    if (!demuxer || !(demuxer instanceof Demuxer)) {
+      this.demuxer = new Demuxer(observer, config, typeSupported, this.logger);
+      this.probe = Demuxer.probe;
+    }
+  }
+  needsProbing(discontinuity, trackSwitch) {
+    // in case of continuity change, or track switch
+    // we might switch from content type (AAC container to TS container, or TS to fmp4 for example)
+    return !this.demuxer || !this.remuxer || discontinuity || trackSwitch;
+  }
+  getDecrypter() {
+    let decrypter = this.decrypter;
+    if (!decrypter) {
+      decrypter = this.decrypter = new Decrypter(this.config);
+    }
+    return decrypter;
+  }
+}
+function getEncryptionType(data, decryptData) {
+  let encryptionType = null;
+  if (data.byteLength > 0 && (decryptData == null ? void 0 : decryptData.key) != null && decryptData.iv !== null && decryptData.method != null) {
+    encryptionType = decryptData;
+  }
+  return encryptionType;
+}
+const emptyResult = chunkMeta => ({
+  remuxResult: {},
+  chunkMeta
+});
+function isPromise(p) {
+  return 'then' in p && p.then instanceof Function;
+}
+class TransmuxConfig {
+  constructor(audioCodec, videoCodec, initSegmentData, duration, defaultInitPts) {
+    this.audioCodec = void 0;
+    this.videoCodec = void 0;
+    this.initSegmentData = void 0;
+    this.duration = void 0;
+    this.defaultInitPts = void 0;
+    this.audioCodec = audioCodec;
+    this.videoCodec = videoCodec;
+    this.initSegmentData = initSegmentData;
+    this.duration = duration;
+    this.defaultInitPts = defaultInitPts || null;
+  }
+}
+class TransmuxState {
+  constructor(discontinuity, contiguous, accurateTimeOffset, trackSwitch, timeOffset, initSegmentChange) {
+    this.discontinuity = void 0;
+    this.contiguous = void 0;
+    this.accurateTimeOffset = void 0;
+    this.trackSwitch = void 0;
+    this.timeOffset = void 0;
+    this.initSegmentChange = void 0;
+    this.discontinuity = discontinuity;
+    this.contiguous = contiguous;
+    this.accurateTimeOffset = accurateTimeOffset;
+    this.trackSwitch = trackSwitch;
+    this.timeOffset = timeOffset;
+    this.initSegmentChange = initSegmentChange;
+  }
+}
+
+let transmuxerInstanceCount = 0;
+class TransmuxerInterface {
+  constructor(_hls, id, onTransmuxComplete, onFlush) {
+    this.error = null;
+    this.hls = void 0;
+    this.id = void 0;
+    this.instanceNo = transmuxerInstanceCount++;
+    this.observer = void 0;
+    this.frag = null;
+    this.part = null;
+    this.useWorker = void 0;
+    this.workerContext = null;
+    this.transmuxer = null;
+    this.onTransmuxComplete = void 0;
+    this.onFlush = void 0;
+    this.onWorkerMessage = event => {
+      const data = event.data;
+      const hls = this.hls;
+      if (!hls || !(data != null && data.event) || data.instanceNo !== this.instanceNo) {
+        return;
+      }
+      switch (data.event) {
+        case 'init':
+          {
+            var _this$workerContext;
+            const objectURL = (_this$workerContext = this.workerContext) == null ? void 0 : _this$workerContext.objectURL;
+            if (objectURL) {
+              // revoke the Object URL that was used to create transmuxer worker, so as not to leak it
+              self.URL.revokeObjectURL(objectURL);
+            }
+            break;
+          }
+        case 'transmuxComplete':
+          {
+            this.handleTransmuxComplete(data.data);
+            break;
+          }
+        case 'flush':
+          {
+            this.onFlush(data.data);
+            break;
+          }
+
+        // pass logs from the worker thread to the main logger
+        case 'workerLog':
+          {
+            if (hls.logger[data.data.logType]) {
+              hls.logger[data.data.logType](data.data.message);
+            }
+            break;
+          }
+        default:
+          {
+            data.data = data.data || {};
+            data.data.frag = this.frag;
+            data.data.part = this.part;
+            data.data.id = this.id;
+            hls.trigger(data.event, data.data);
+            break;
+          }
+      }
+    };
+    this.onWorkerError = event => {
+      if (!this.hls) {
+        return;
+      }
+      const error = new Error(`${event.message}  (${event.filename}:${event.lineno})`);
+      this.hls.config.enableWorker = false;
+      this.hls.logger.warn(`Error in "${this.id}" Web Worker, fallback to inline`);
+      this.hls.trigger(Events.ERROR, {
+        type: ErrorTypes.OTHER_ERROR,
+        details: ErrorDetails.INTERNAL_EXCEPTION,
+        fatal: false,
+        event: 'demuxerWorker',
+        error
+      });
+    };
+    const config = _hls.config;
+    this.hls = _hls;
+    this.id = id;
+    this.useWorker = !!config.enableWorker;
+    this.onTransmuxComplete = onTransmuxComplete;
+    this.onFlush = onFlush;
+    const forwardMessage = (ev, data) => {
+      data = data || {};
+      data.frag = this.frag || undefined;
+      if (ev === Events.ERROR) {
+        data = data;
+        data.parent = this.id;
+        data.part = this.part;
+        this.error = data.error;
+      }
+      this.hls.trigger(ev, data);
+    };
+
+    // forward events to main thread
+    this.observer = new EventEmitter();
+    this.observer.on(Events.FRAG_DECRYPTED, forwardMessage);
+    this.observer.on(Events.ERROR, forwardMessage);
+    const m2tsTypeSupported = getM2TSSupportedAudioTypes(config.preferManagedMediaSource);
+    if (this.useWorker && typeof Worker !== 'undefined') {
+      const logger = this.hls.logger;
+      const canCreateWorker = config.workerPath || hasUMDWorker();
+      if (canCreateWorker) {
+        try {
+          if (config.workerPath) {
+            logger.log(`loading Web Worker ${config.workerPath} for "${id}"`);
+            this.workerContext = loadWorker(config.workerPath);
+          } else {
+            logger.log(`injecting Web Worker for "${id}"`);
+            this.workerContext = injectWorker();
+          }
+          const {
+            worker
+          } = this.workerContext;
+          worker.addEventListener('message', this.onWorkerMessage);
+          worker.addEventListener('error', this.onWorkerError);
+          worker.postMessage({
+            instanceNo: this.instanceNo,
+            cmd: 'init',
+            typeSupported: m2tsTypeSupported,
+            id,
+            config: stringify(config)
+          });
+        } catch (err) {
+          logger.warn(`Error setting up "${id}" Web Worker, fallback to inline`, err);
+          this.terminateWorker();
+          this.error = null;
+          this.transmuxer = new Transmuxer(this.observer, m2tsTypeSupported, config, '', id, _hls.logger);
+        }
+        return;
+      }
+    }
+    this.transmuxer = new Transmuxer(this.observer, m2tsTypeSupported, config, '', id, _hls.logger);
+  }
+  reset() {
+    this.frag = null;
+    this.part = null;
+    if (this.workerContext) {
+      const instanceNo = this.instanceNo;
+      this.instanceNo = transmuxerInstanceCount++;
+      const config = this.hls.config;
+      const m2tsTypeSupported = getM2TSSupportedAudioTypes(config.preferManagedMediaSource);
+      this.workerContext.worker.postMessage({
+        instanceNo: this.instanceNo,
+        cmd: 'reset',
+        resetNo: instanceNo,
+        typeSupported: m2tsTypeSupported,
+        id: this.id,
+        config: stringify(config)
+      });
+    }
+  }
+  terminateWorker() {
+    if (this.workerContext) {
+      const {
+        worker
+      } = this.workerContext;
+      this.workerContext = null;
+      worker.removeEventListener('message', this.onWorkerMessage);
+      worker.removeEventListener('error', this.onWorkerError);
+      removeWorkerFromStore(this.hls.config.workerPath);
+    }
+  }
+  destroy() {
+    if (this.workerContext) {
+      this.terminateWorker();
+      // @ts-ignore
+      this.onWorkerMessage = this.onWorkerError = null;
+    } else {
+      const transmuxer = this.transmuxer;
+      if (transmuxer) {
+        transmuxer.destroy();
+        this.transmuxer = null;
+      }
+    }
+    const observer = this.observer;
+    if (observer) {
+      observer.removeAllListeners();
+    }
+    this.frag = null;
+    this.part = null;
+    // @ts-ignore
+    this.observer = null;
+    // @ts-ignore
+    this.hls = null;
+  }
+  push(data, initSegmentData, audioCodec, videoCodec, frag, part, duration, accurateTimeOffset, chunkMeta, defaultInitPTS) {
+    var _frag$initSegment, _lastFrag$initSegment;
+    chunkMeta.transmuxing.start = self.performance.now();
+    const {
+      instanceNo,
+      transmuxer
+    } = this;
+    const timeOffset = part ? part.start : frag.start;
+    // TODO: push "clear-lead" decrypt data for unencrypted fragments in streams with encrypted ones
+    const decryptdata = frag.decryptdata;
+    const lastFrag = this.frag;
+    const discontinuity = !(lastFrag && frag.cc === lastFrag.cc);
+    const trackSwitch = !(lastFrag && chunkMeta.level === lastFrag.level);
+    const snDiff = lastFrag ? chunkMeta.sn - lastFrag.sn : -1;
+    const partDiff = this.part ? chunkMeta.part - this.part.index : -1;
+    const progressive = snDiff === 0 && chunkMeta.id > 1 && chunkMeta.id === (lastFrag == null ? void 0 : lastFrag.stats.chunkCount);
+    const contiguous = !trackSwitch && (snDiff === 1 || snDiff === 0 && (partDiff === 1 || progressive && partDiff <= 0));
+    const now = self.performance.now();
+    if (trackSwitch || snDiff || frag.stats.parsing.start === 0) {
+      frag.stats.parsing.start = now;
+    }
+    if (part && (partDiff || !contiguous)) {
+      part.stats.parsing.start = now;
+    }
+    const initSegmentChange = !(lastFrag && ((_frag$initSegment = frag.initSegment) == null ? void 0 : _frag$initSegment.url) === ((_lastFrag$initSegment = lastFrag.initSegment) == null ? void 0 : _lastFrag$initSegment.url));
+    const state = new TransmuxState(discontinuity, contiguous, accurateTimeOffset, trackSwitch, timeOffset, initSegmentChange);
+    if (!contiguous || discontinuity || initSegmentChange) {
+      this.hls.logger.log(`[transmuxer-interface]: Starting new transmux session for ${frag.type} sn: ${chunkMeta.sn}${chunkMeta.part > -1 ? ' part: ' + chunkMeta.part : ''} ${this.id === PlaylistLevelType.MAIN ? 'level' : 'track'}: ${chunkMeta.level} id: ${chunkMeta.id}
+        discontinuity: ${discontinuity}
+        trackSwitch: ${trackSwitch}
+        contiguous: ${contiguous}
+        accurateTimeOffset: ${accurateTimeOffset}
+        timeOffset: ${timeOffset}
+        initSegmentChange: ${initSegmentChange}`);
+      const config = new TransmuxConfig(audioCodec, videoCodec, initSegmentData, duration, defaultInitPTS);
+      this.configureTransmuxer(config);
+    }
+    this.frag = frag;
+    this.part = part;
+
+    // Frags with sn of 'initSegment' are not transmuxed
+    if (this.workerContext) {
+      // post fragment payload as transferable objects for ArrayBuffer (no copy)
+      this.workerContext.worker.postMessage({
+        instanceNo,
+        cmd: 'demux',
+        data,
+        decryptdata,
+        chunkMeta,
+        state
+      }, data instanceof ArrayBuffer ? [data] : []);
+    } else if (transmuxer) {
+      const transmuxResult = transmuxer.push(data, decryptdata, chunkMeta, state);
+      if (isPromise(transmuxResult)) {
+        transmuxResult.then(data => {
+          this.handleTransmuxComplete(data);
+        }).catch(error => {
+          this.transmuxerError(error, chunkMeta, 'transmuxer-interface push error');
+        });
+      } else {
+        this.handleTransmuxComplete(transmuxResult);
+      }
+    }
+  }
+  flush(chunkMeta) {
+    chunkMeta.transmuxing.start = self.performance.now();
+    const {
+      instanceNo,
+      transmuxer
+    } = this;
+    if (this.workerContext) {
+      this.workerContext.worker.postMessage({
+        instanceNo,
+        cmd: 'flush',
+        chunkMeta
+      });
+    } else if (transmuxer) {
+      const transmuxResult = transmuxer.flush(chunkMeta);
+      if (isPromise(transmuxResult)) {
+        transmuxResult.then(data => {
+          this.handleFlushResult(data, chunkMeta);
+        }).catch(error => {
+          this.transmuxerError(error, chunkMeta, 'transmuxer-interface flush error');
+        });
+      } else {
+        this.handleFlushResult(transmuxResult, chunkMeta);
+      }
+    }
+  }
+  transmuxerError(error, chunkMeta, reason) {
+    if (!this.hls) {
+      return;
+    }
+    this.error = error;
+    this.hls.trigger(Events.ERROR, {
+      type: ErrorTypes.MEDIA_ERROR,
+      details: ErrorDetails.FRAG_PARSING_ERROR,
+      chunkMeta,
+      frag: this.frag || undefined,
+      part: this.part || undefined,
+      fatal: false,
+      error,
+      err: error,
+      reason
+    });
+  }
+  handleFlushResult(results, chunkMeta) {
+    results.forEach(result => {
+      this.handleTransmuxComplete(result);
+    });
+    this.onFlush(chunkMeta);
+  }
+  configureTransmuxer(config) {
+    const {
+      instanceNo,
+      transmuxer
+    } = this;
+    if (this.workerContext) {
+      this.workerContext.worker.postMessage({
+        instanceNo,
+        cmd: 'configure',
+        config
+      });
+    } else if (transmuxer) {
+      transmuxer.configure(config);
+    }
+  }
+  handleTransmuxComplete(result) {
+    result.chunkMeta.transmuxing.end = self.performance.now();
+    this.onTransmuxComplete(result);
+  }
+}
+
+const TICK_INTERVAL$3 = 100; // how often to tick in ms
+
+class AudioStreamController extends BaseStreamController {
+  constructor(hls, fragmentTracker, keyLoader) {
+    super(hls, fragmentTracker, keyLoader, 'audio-stream-controller', PlaylistLevelType.AUDIO);
+    this.mainAnchor = null;
+    this.mainFragLoading = null;
+    this.audioOnly = false;
+    this.bufferedTrack = null;
+    this.switchingTrack = null;
+    this.trackId = -1;
+    this.waitingData = null;
+    this.mainDetails = null;
+    this.flushing = false;
+    this.bufferFlushed = false;
+    this.cachedTrackLoadedData = null;
+    this.registerListeners();
+  }
+  onHandlerDestroying() {
+    this.unregisterListeners();
+    super.onHandlerDestroying();
+    this.resetItem();
+  }
+  resetItem() {
+    this.mainDetails = this.mainAnchor = this.mainFragLoading = this.bufferedTrack = this.switchingTrack = this.waitingData = this.cachedTrackLoadedData = null;
+  }
+  registerListeners() {
+    super.registerListeners();
+    const {
+      hls
+    } = this;
+    hls.on(Events.LEVEL_LOADED, this.onLevelLoaded, this);
+    hls.on(Events.AUDIO_TRACKS_UPDATED, this.onAudioTracksUpdated, this);
+    hls.on(Events.AUDIO_TRACK_SWITCHING, this.onAudioTrackSwitching, this);
+    hls.on(Events.AUDIO_TRACK_LOADED, this.onAudioTrackLoaded, this);
+    hls.on(Events.BUFFER_RESET, this.onBufferReset, this);
+    hls.on(Events.BUFFER_CREATED, this.onBufferCreated, this);
+    hls.on(Events.BUFFER_FLUSHING, this.onBufferFlushing, this);
+    hls.on(Events.BUFFER_FLUSHED, this.onBufferFlushed, this);
+    hls.on(Events.INIT_PTS_FOUND, this.onInitPtsFound, this);
+    hls.on(Events.FRAG_LOADING, this.onFragLoading, this);
+    hls.on(Events.FRAG_BUFFERED, this.onFragBuffered, this);
+  }
+  unregisterListeners() {
+    const {
+      hls
+    } = this;
+    if (!hls) {
+      return;
+    }
+    super.unregisterListeners();
+    hls.off(Events.LEVEL_LOADED, this.onLevelLoaded, this);
+    hls.off(Events.AUDIO_TRACKS_UPDATED, this.onAudioTracksUpdated, this);
+    hls.off(Events.AUDIO_TRACK_SWITCHING, this.onAudioTrackSwitching, this);
+    hls.off(Events.AUDIO_TRACK_LOADED, this.onAudioTrackLoaded, this);
+    hls.off(Events.BUFFER_RESET, this.onBufferReset, this);
+    hls.off(Events.BUFFER_CREATED, this.onBufferCreated, this);
+    hls.off(Events.BUFFER_FLUSHING, this.onBufferFlushing, this);
+    hls.off(Events.BUFFER_FLUSHED, this.onBufferFlushed, this);
+    hls.off(Events.INIT_PTS_FOUND, this.onInitPtsFound, this);
+    hls.off(Events.FRAG_LOADING, this.onFragLoading, this);
+    hls.off(Events.FRAG_BUFFERED, this.onFragBuffered, this);
+  }
+
+  // INIT_PTS_FOUND is triggered when the video track parsed in the stream-controller has a new PTS value
+  onInitPtsFound(event, {
+    frag,
+    id,
+    initPTS,
+    timescale,
+    trackId
+  }) {
+    // Always update the new INIT PTS
+    // Can change due level switch
+    if (id === PlaylistLevelType.MAIN) {
+      const cc = frag.cc;
+      const inFlightFrag = this.fragCurrent;
+      this.initPTS[cc] = {
+        baseTime: initPTS,
+        timesca

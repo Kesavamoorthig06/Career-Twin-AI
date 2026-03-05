@@ -1,0 +1,110 @@
+Text, "application/xml");
+      const relsNodes = relsXmlData.querySelectorAll("Relationship");
+      for (let i = 0; i < relsNodes.length; i++) {
+        const relsNode = relsNodes[i];
+        const relationship = {
+          target: relsNode.getAttribute("Target"),
+          //required
+          id: relsNode.getAttribute("Id"),
+          //required
+          type: relsNode.getAttribute("Type")
+          //required
+        };
+        relationships.push(relationship);
+      }
+      return relationships;
+    }
+    function parseMetadataNodes(metadataNodes) {
+      const metadataData = {};
+      for (let i = 0; i < metadataNodes.length; i++) {
+        const metadataNode = metadataNodes[i];
+        const name = metadataNode.getAttribute("name");
+        const validNames = [
+          "Title",
+          "Designer",
+          "Description",
+          "Copyright",
+          "LicenseTerms",
+          "Rating",
+          "CreationDate",
+          "ModificationDate"
+        ];
+        if (0 <= validNames.indexOf(name)) {
+          metadataData[name] = metadataNode.textContent;
+        }
+      }
+      return metadataData;
+    }
+    function parseBasematerialsNode(basematerialsNode) {
+      const basematerialsData = {
+        id: basematerialsNode.getAttribute("id"),
+        // required
+        basematerials: []
+      };
+      const basematerialNodes = basematerialsNode.querySelectorAll("base");
+      for (let i = 0; i < basematerialNodes.length; i++) {
+        const basematerialNode = basematerialNodes[i];
+        const basematerialData = parseBasematerialNode(basematerialNode);
+        basematerialData.index = i;
+        basematerialsData.basematerials.push(basematerialData);
+      }
+      return basematerialsData;
+    }
+    function parseTexture2DNode(texture2DNode) {
+      const texture2dData = {
+        id: texture2DNode.getAttribute("id"),
+        // required
+        path: texture2DNode.getAttribute("path"),
+        // required
+        contenttype: texture2DNode.getAttribute("contenttype"),
+        // required
+        tilestyleu: texture2DNode.getAttribute("tilestyleu"),
+        tilestylev: texture2DNode.getAttribute("tilestylev"),
+        filter: texture2DNode.getAttribute("filter")
+      };
+      return texture2dData;
+    }
+    function parseTextures2DGroupNode(texture2DGroupNode) {
+      const texture2DGroupData = {
+        id: texture2DGroupNode.getAttribute("id"),
+        // required
+        texid: texture2DGroupNode.getAttribute("texid"),
+        // required
+        displaypropertiesid: texture2DGroupNode.getAttribute("displaypropertiesid")
+      };
+      const tex2coordNodes = texture2DGroupNode.querySelectorAll("tex2coord");
+      const uvs = [];
+      for (let i = 0; i < tex2coordNodes.length; i++) {
+        const tex2coordNode = tex2coordNodes[i];
+        const u = tex2coordNode.getAttribute("u");
+        const v = tex2coordNode.getAttribute("v");
+        uvs.push(parseFloat(u), parseFloat(v));
+      }
+      texture2DGroupData["uvs"] = new Float32Array(uvs);
+      return texture2DGroupData;
+    }
+    function parseColorGroupNode(colorGroupNode) {
+      const colorGroupData = {
+        id: colorGroupNode.getAttribute("id"),
+        // required
+        displaypropertiesid: colorGroupNode.getAttribute("displaypropertiesid")
+      };
+      const colorNodes = colorGroupNode.querySelectorAll("color");
+      const colors = [];
+      const colorObject = new THREE.Color();
+      for (let i = 0; i < colorNodes.length; i++) {
+        const colorNode = colorNodes[i];
+        const color = colorNode.getAttribute("color");
+        colorObject.setStyle(color.substring(0, 7));
+        colorObject.convertSRGBToLinear();
+        colors.push(colorObject.r, colorObject.g, colorObject.b);
+      }
+      colorGroupData["colors"] = new Float32Array(colors);
+      return colorGroupData;
+    }
+    function parseMetallicDisplaypropertiesNode(metallicDisplaypropetiesNode) {
+      const metallicDisplaypropertiesData = {
+        id: metallicDisplaypropetiesNode.getAttribute("id")
+        // required
+      };
+      const metallicNodes = metallicD

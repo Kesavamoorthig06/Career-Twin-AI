@@ -1,0 +1,48 @@
+declare global {
+  interface ArrayBuffer {
+    ' buffer_kind'?: 'array';
+  }
+  interface Uint8Array {
+    ' buffer_kind'?: 'uint8';
+  }
+}
+
+export type SourceBufferName = 'video' | 'audio' | 'audiovideo';
+
+/* eslint-disable no-restricted-globals */
+// `SourceBuffer` global is restricted for is-supported check with prefixed MSE
+export type ExtendedSourceBuffer = SourceBuffer & {
+  onbufferedchange?: ((this: SourceBuffer, ev: Event) => any) | null;
+};
+/* eslint-enable no-restricted-globals */
+
+export interface BaseTrack {
+  id: 'audio' | 'main';
+  container: string;
+  codec?: string;
+  supplemental?: string;
+  encrypted?: boolean;
+  levelCodec?: string;
+  pendingCodec?: string;
+  metadata?: {
+    channelCount?: number;
+    width?: number;
+    height?: number;
+  };
+}
+
+export interface ParsedTrack extends BaseTrack {
+  initSegment?: Uint8Array;
+}
+export interface SourceBufferTrack extends BaseTrack {
+  buffer?: ExtendedSourceBuffer;
+  listeners: SourceBufferListener[];
+  ending?: boolean;
+  ended?: boolean;
+}
+
+export interface PendingSourceBufferTrack extends SourceBufferTrack {
+  buffer: undefined;
+}
+
+export interface 

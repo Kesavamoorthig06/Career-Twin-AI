@@ -116,6 +116,14 @@ export default defineConfig({
       // Allow serving files from the symlinked TalkingHead package
       allow: ['../TalkingHead', '.'],
     },
+    proxy: {
+      // Proxy RAG backend endpoints to FastAPI (uvicorn on port 8000)
+      '/upload': 'http://127.0.0.1:8000',
+      '/chat': 'http://127.0.0.1:8000',
+      '/lesson': 'http://127.0.0.1:8000',
+      '/session': 'http://127.0.0.1:8000',
+      '/sessions': 'http://127.0.0.1:8000',
+    },
     watch: {
       // Ignore everything outside the project directory to prevent crashes
       // from MecanumBotController build artifacts in the parent folder

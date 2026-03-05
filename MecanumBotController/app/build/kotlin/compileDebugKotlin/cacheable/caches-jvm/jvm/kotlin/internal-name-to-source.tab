@@ -1,0 +1,59 @@
+     /**
+         * Same as `appendChild`, but for when a node is attached to the root container. This is useful if attaching to the root has a slightly different implementation, or if the root container nodes are of a different type than the rest of the tree.
+         */
+        appendChildToContainer?(container: Container, child: Instance | TextInstance): void;
+
+        /**
+         * This method should mutate the `parentInstance` and place the `child` before `beforeChild` in the list of its children. For example, in the DOM this would translate to a `parentInstance.insertBefore(child, beforeChild)` call.
+         *
+         * Note that React uses this method both for insertions and for reordering nodes. Similar to DOM, it is expected that you can call `insertBefore` to reposition an existing child. Do not mutate any other parts of the tree from it.
+         */
+        insertBefore?(
+            parentInstance: Instance,
+            child: Instance | TextInstance,
+            beforeChild: Instance | TextInstance | SuspenseInstance,
+        ): void;
+
+        /**
+         * Same as `insertBefore`, but for when a node is attached to the root container. This is useful if attaching to the root has a slightly different implementation, or if the root container nodes are of a different type than the rest of the tree.
+         */
+        insertInContainerBefore?(
+            container: Container,
+            child: Instance | TextInstance,
+            beforeChild: Instance | TextInstance | SuspenseInstance,
+        ): void;
+
+        /**
+         * This method should mutate the `parentInstance` to remove the `child` from the list of its children.
+         *
+         * React will only call it for the top-level node that is being removed. It is expected that garbage collection would take care of the whole subtree. You are not expected to traverse the child tree in it.
+         */
+        removeChild?(parentInstance: Instance, child: Instance | TextInstance | SuspenseInstance): void;
+
+        /**
+         * Same as `removeChild`, but for when a node is detached from the root container. This is useful if attaching to the root has a slightly different implementation, or if the root container nodes are of a different type than the rest of the tree.
+         */
+        removeChildFromContainer?(container: Container, child: Instance | TextInstance | SuspenseInstance): void;
+
+        /**
+         * If you returned `true` from `shouldSetTextContent` for the previous props, but returned `false` from `shouldSetTextContent` for the next props, React will call this method so that you can clear the text content you were managing manually. For example, in the DOM you could set `node.textContent = ''`.
+         *
+         * If you never return `true` from `shouldSetTextContent`, you can leave it empty.
+         */
+        resetTextContent?(instance: Instance): void;
+
+        /**
+         * This method should mutate the `textInstance` and update its text content to `nextText`.
+         *
+         * Here, `textInstance` is a node created by `createTextInstance`.
+         */
+        commitTextUpdate?(textInstance: TextInstance, oldText: string, newText: string): void;
+
+        /**
+         * This method is only called if you returned `true` from `finalizeInitialChildren` for this instance.
+         *
+         * It lets you do some additional work after the node is actually attached to the tree on the screen for the first time. For example, the DOM renderer uses it to trigger focus on nodes with the `autoFocus` attribute.
+         *
+         * Note that `commitMount` does not mirror `removeChild` one to one because `removeChild` is only called for the top-level removed node. This is why ideally `commitMount` should not mutate any nodes other than the `instance` itself. For example, if it registers some events on some node above, it will be your responsibility to traverse the tree in `removeChild` and clean them up, which is not ideal.
+         *
+         * The `internalHandle` data structure is meant to be opaque. If you bend the rules and rely on i

@@ -1,0 +1,132 @@
+ base material
+    const derived = Object.create(base, descriptor)
+
+    // Store the baseMaterial for reference; this is always the original even when cloning
+    Object.defineProperty(derived, 'baseMaterial', { value: baseMaterial })
+
+    // Needs its own ids
+    Object.defineProperty(derived, 'id', { value: materialInstanceId++ })
+    derived.uuid = generateUUID()
+
+    // Merge uniforms, defines, and extensions
+    derived.uniforms = assign({}, base.uniforms, options.uniforms)
+    derived.defines = assign({}, base.defines, options.defines)
+    derived.defines[`TROIKA_DERIVED_MATERIAL_${optionsKey}`] = '' //force a program change from the base material
+    derived.extensions = assign({}, base.extensions, options.extensions)
+
+    // Don't inherit EventDispatcher listeners
+    derived._listeners = undefined
+
+    return derived
+  }
+
+  const descriptor = {
+    constructor: {value: DerivedMaterial},
+    isDerivedMaterial: {value: true},
+
+    type: {
+      get: () => baseMaterial.type,
+      set: (value) => {baseMaterial.type = value}
+    },
+
+    isDerivedFrom: {
+      writable: true,
+      configurable: true,
+      value: function (testMaterial) {
+        const base = this.baseMaterial
+        return testMaterial === base || (base.isDerivedMaterial && base.isDerivedFrom(testMaterial)) || false
+      }
+    },
+
+    customProgramCacheKey: {
+      writable: true,
+      configurable: true,
+      value: function () {
+        return baseMaterial.customProgramCacheKey() + '|' + optionsKey
+      }
+    },
+
+    onBeforeCompile: {
+      get() {
+        return onBeforeCompile
+      },
+      set(fn) {
+        this[privateBeforeCompileProp] = fn
+      }
+    },
+
+    copy: {
+      writable: true,
+      configurable: true,
+      value: function (source) {
+        baseMaterial.copy.call(this, source)
+        if (!baseMaterial.isShaderMaterial && !baseMaterial.isDerivedMaterial) {
+          assign(this.extensions, source.extensions)
+          assign(this.defines, source.defines)
+          assign(this.uniforms, UniformsUtils.clone(source.uniforms))
+        }
+        return this
+      }
+    },
+
+    clone: {
+      writable: true,
+      configurable: true,
+      value: function () {
+        const newBase = new baseMaterial.constructor()
+        return derive(newBase).copy(this)
+      }
+    },
+
+    /**
+     * Utility to get a MeshDepthMaterial that will honor this derived material's vertex
+     * transformations and discarded fragments.
+     */
+    getDepthMaterial: {
+      writable: true,
+      configurable: true,
+      value: function() {
+        let depthMaterial = this._depthMaterial
+        if (!depthMaterial) {
+          depthMaterial = this._depthMaterial = createDerivedMaterial(
+            baseMaterial.isDerivedMaterial
+              ? baseMaterial.getDepthMaterial()
+              : new MeshDepthMaterial({ depthPacking: RGBADepthPacking }),
+            options
+          )
+          depthMaterial.defines.IS_DEPTH_MATERIAL = ''
+          depthMaterial.uniforms = this.uniforms //automatically recieve same uniform values
+        }
+        return depthMaterial
+      }
+    },
+
+    /**
+     * Utility to get a MeshDistanceMaterial that will honor this derived material's vertex
+     * transformations and discarded fragments.
+     */
+    getDistanceMaterial: {
+      writable: true,
+      configurable: true,
+      value: function() {
+        let distanceMaterial = this._distanceMaterial
+        if (!distanceMaterial) {
+          distanceMaterial = this._distanceMaterial = createDerivedMaterial(
+            baseMaterial.isDerivedMaterial
+              ? baseMaterial.getDistanceMaterial()
+              : new MeshDistanceMaterial(),
+            options
+          )
+          distanceMaterial.defines.IS_DISTANCE_MATERIAL = ''
+          distanceMaterial.uniforms = this.uniforms //automatically recieve same uniform values
+        }
+        return distanceMaterial
+      }
+    },
+
+    dispose: {
+      writable: true,
+      configurable: true,
+      value() {
+        const {_depthMaterial, _distanceMaterial} = this
+        if (_depthMaterial) _depthMaterial.dis

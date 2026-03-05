@@ -84,6 +84,7 @@ declare module "@met4citizen/talkinghead" {
     stopPose(): void;
     playGesture(name: string, dur?: number, mirror?: boolean, ms?: number): void;
     stopGesture(ms?: number): void;
+    speakWithHands(delay?: number, prob?: number): void;
     setMixerGain(speech: number, background?: number | null, fadeSecs?: number): void;
 
     // Streaming API

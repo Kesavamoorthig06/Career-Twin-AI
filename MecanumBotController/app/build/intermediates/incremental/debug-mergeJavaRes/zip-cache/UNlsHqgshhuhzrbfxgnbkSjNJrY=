@@ -1,0 +1,1484 @@
+ audio segment of the same discontinuity domain (cc) is found
+    if (syncFrag) {
+      this.log(`Syncing with main frag at ${syncFrag.start} cc ${syncFrag.cc}`);
+      this.startFragRequested = false;
+      this.nextLoadPosition = syncFrag.start;
+      this.resetLoadingState();
+      if (this.state === State.IDLE) {
+        this.doTickIdle();
+      }
+    }
+  }
+  startLoad(startPosition, skipSeekToStartPosition) {
+    if (!this.levels) {
+      this.startPosition = startPosition;
+      this.state = State.STOPPED;
+      return;
+    }
+    const lastCurrentTime = this.lastCurrentTime;
+    this.stopLoad();
+    this.setInterval(TICK_INTERVAL$3);
+    if (lastCurrentTime > 0 && startPosition === -1) {
+      this.log(`Override startPosition with lastCurrentTime @${lastCurrentTime.toFixed(3)}`);
+      startPosition = lastCurrentTime;
+      this.state = State.IDLE;
+    } else {
+      this.state = State.WAITING_TRACK;
+    }
+    this.nextLoadPosition = this.lastCurrentTime = startPosition + this.timelineOffset;
+    this.startPosition = skipSeekToStartPosition ? -1 : startPosition;
+    this.tick();
+  }
+  doTick() {
+    switch (this.state) {
+      case State.IDLE:
+        this.doTickIdle();
+        break;
+      case State.WAITING_TRACK:
+        {
+          const {
+            levels,
+            trackId
+          } = this;
+          const currenTrack = levels == null ? void 0 : levels[trackId];
+          const details = currenTrack == null ? void 0 : currenTrack.details;
+          if (details && !this.waitForLive(currenTrack)) {
+            if (this.waitForCdnTuneIn(details)) {
+              break;
+            }
+            this.state = State.WAITING_INIT_PTS;
+          }
+          break;
+        }
+      case State.FRAG_LOADING_WAITING_RETRY:
+        {
+          this.checkRetryDate();
+          break;
+        }
+      case State.WAITING_INIT_PTS:
+        {
+          // Ensure we don't get stuck in the WAITING_INIT_PTS state if the waiting frag CC doesn't match any initPTS
+          const waitingData = this.waitingData;
+          if (waitingData) {
+            const {
+              frag,
+              part,
+              cache,
+              complete
+            } = waitingData;
+            const mainAnchor = this.mainAnchor;
+            if (this.initPTS[frag.cc] !== undefined) {
+              this.waitingData = null;
+              this.state = State.FRAG_LOADING;
+              const payload = cache.flush().buffer;
+              const data = {
+                frag,
+                part,
+                payload,
+                networkDetails: null
+              };
+              this._handleFragmentLoadProgress(data);
+              if (complete) {
+                super._handleFragmentLoadComplete(data);
+              }
+            } else if (mainAnchor && mainAnchor.cc !== waitingData.frag.cc) {
+              this.syncWithAnchor(mainAnchor, waitingData.frag);
+            }
+          } else {
+            this.state = State.IDLE;
+          }
+        }
+    }
+    this.onTickEnd();
+  }
+  resetLoadingState() {
+    const waitingData = this.waitingData;
+    if (waitingData) {
+      this.fragmentTracker.removeFragment(waitingData.frag);
+      this.waitingData = null;
+    }
+    super.resetLoadingState();
+  }
+  onTickEnd() {
+    const {
+      media
+    } = this;
+    if (!(media != null && media.readyState)) {
+      // Exit early if we don't have media or if the media hasn't buffered anything yet (readyState 0)
+      return;
+    }
+    this.lastCurrentTime = media.currentTime;
+  }
+  doTickIdle() {
+    var _this$mainFragLoading2;
+    const {
+      hls,
+      levels,
+      media,
+      trackId
+    } = this;
+    const config = hls.config;
+
+    // 1. if buffering is suspended
+    // 2. if video not attached AND
+    //    start fragment already requested OR start frag prefetch not enabled
+    // 3. if tracks or track not loaded and selected
+    // then exit loop
+    // => if media not attached but start frag prefetch is enabled and start frag not requested yet, we will not exit loop
+    if (!this.buffering || !media && !this.primaryPrefetch && (this.startFragRequested || !config.startFragPrefetch) || !(levels != null && levels[trackId])) {
+      return;
+    }
+    const levelInfo = levels[trackId];
+    const trackDetails = levelInfo.details;
+    if (!trackDetails || this.waitForLive(levelInfo) || this.waitForCdnTuneIn(trackDetails)) {
+      this.state = State.WAITING_TRACK;
+      this.startFragRequested = false;
+      return;
+    }
+    const bufferable = this.mediaBuffer ? this.mediaBuffer : this.media;
+    if (this.bufferFlushed && bufferable) {
+      this.bufferFlushed = false;
+      this.afterBufferFlushed(bufferable, ElementaryStreamTypes.AUDIO, PlaylistLevelType.AUDIO);
+    }
+    const bufferInfo = this.getFwdBufferInfo(bufferable, PlaylistLevelType.AUDIO);
+    if (bufferInfo === null) {
+      return;
+    }
+    if (!this.switchingTrack && this._streamEnded(bufferInfo, trackDetails)) {
+      hls.trigger(Events.BUFFER_EOS, {
+        type: 'audio'
+      });
+      this.state = State.ENDED;
+      return;
+    }
+    const bufferLen = bufferInfo.len;
+    const maxBufLen = hls.maxBufferLength;
+    const fragments = trackDetails.fragments;
+    const start = fragments[0].start;
+    const loadPosition = this.getLoadPosition();
+    const targetBufferTime = this.flushing ? loadPosition : bufferInfo.end;
+    if (this.switchingTrack && media) {
+      const pos = loadPosition;
+      // if currentTime (pos) is less than alt audio playlist start time, it means that alt audio is ahead of currentTime
+      if (trackDetails.PTSKnown && pos < start) {
+        // if everything is buffered from pos to start or if audio buffer upfront, let's seek to start
+        if (bufferInfo.end > start || bufferInfo.nextStart) {
+          this.log('Alt audio track ahead of main track, seek to start of alt audio track');
+          media.currentTime = start + 0.05;
+        }
+      }
+    }
+
+    // if buffer length is less than maxBufLen, or near the end, find a fragment to load
+    if (bufferLen >= maxBufLen && !this.switchingTrack && targetBufferTime < fragments[fragments.length - 1].start) {
+      return;
+    }
+    let frag = this.getNextFragment(targetBufferTime, trackDetails);
+    // Avoid loop loading by using nextLoadPosition set for backtracking and skipping consecutive GAP tags
+    if (frag && this.isLoopLoading(frag, targetBufferTime)) {
+      frag = this.getNextFragmentLoopLoading(frag, trackDetails, bufferInfo, PlaylistLevelType.MAIN, maxBufLen);
+    }
+    if (!frag) {
+      this.bufferFlushed = true;
+      return;
+    }
+
+    // Request audio segments up to one fragment ahead of main stream-controller
+    let mainFragLoading = ((_this$mainFragLoading2 = this.mainFragLoading) == null ? void 0 : _this$mainFragLoading2.frag) || null;
+    if (!this.audioOnly && this.startFragRequested && mainFragLoading && isMediaFragment(frag) && !frag.endList && (!trackDetails.live || !this.loadingParts && targetBufferTime < this.hls.liveSyncPosition)) {
+      if (this.fragmentTracker.getState(mainFragLoading) === FragmentState.OK) {
+        this.mainFragLoading = mainFragLoading = null;
+      }
+      if (mainFragLoading && isMediaFragment(mainFragLoading)) {
+        if (frag.start > mainFragLoading.end) {
+          // Get buffered frag at target position from tracker (loaded out of sequence)
+          const mainFragAtPos = this.fragmentTracker.getFragAtPos(targetBufferTime, PlaylistLevelType.MAIN);
+          if (mainFragAtPos && mainFragAtPos.end > mainFragLoading.end) {
+            mainFragLoading = mainFragAtPos;
+            this.mainFragLoading = {
+              frag: mainFragAtPos,
+              targetBufferTime: null
+            };
+          }
+        }
+        const atBufferSyncLimit = frag.start > mainFragLoading.end;
+        if (atBufferSyncLimit) {
+          return;
+        }
+      }
+    }
+    this.loadFragment(frag, levelInfo, targetBufferTime);
+  }
+  onMediaDetaching(event, data) {
+    this.bufferFlushed = this.flushing = false;
+    super.onMediaDetaching(event, data);
+  }
+  onAudioTracksUpdated(event, {
+    audioTracks
+  }) {
+    // Reset tranxmuxer is essential for large context switches (Content Steering)
+    this.resetTransmuxer();
+    this.levels = audioTracks.map(mediaPlaylist => new Level(mediaPlaylist));
+  }
+  onAudioTrackSwitching(event, data) {
+    // if any URL found on new audio track, it is an alternate audio track
+    const altAudio = !!data.url;
+    this.trackId = data.id;
+    const {
+      fragCurrent
+    } = this;
+    if (fragCurrent) {
+      fragCurrent.abortRequests();
+      this.removeUnbufferedFrags(fragCurrent.start);
+    }
+    this.resetLoadingState();
+
+    // should we switch tracks ?
+    if (altAudio) {
+      this.switchingTrack = data;
+      // main audio track are handled by stream-controller, just do something if switching to alt audio track
+      this.flushAudioIfNeeded(data);
+      if (this.state !== State.STOPPED) {
+        // switching to audio track, start timer if not already started
+        this.setInterval(TICK_INTERVAL$3);
+        this.state = State.IDLE;
+        this.tick();
+      }
+    } else {
+      // destroy useless transmuxer when switching audio to main
+      this.resetTransmuxer();
+      this.switchingTrack = null;
+      this.bufferedTrack = data;
+      this.clearInterval();
+    }
+  }
+  onManifestLoading() {
+    super.onManifestLoading();
+    this.bufferFlushed = this.flushing = this.audioOnly = false;
+    this.resetItem();
+    this.trackId = -1;
+  }
+  onLevelLoaded(event, data) {
+    this.mainDetails = data.details;
+    const cachedTrackLoadedData = this.cachedTrackLoadedData;
+    if (cachedTrackLoadedData) {
+      this.cachedTrackLoadedData = null;
+      this.onAudioTrackLoaded(Events.AUDIO_TRACK_LOADED, cachedTrackLoadedData);
+    }
+  }
+  onAudioTrackLoaded(event, data) {
+    var _trackLevel$details;
+    const {
+      levels
+    } = this;
+    const {
+      details: newDetails,
+      id: trackId,
+      groupId,
+      track
+    } = data;
+    if (!levels) {
+      this.warn(`Audio tracks reset while loading track ${trackId} "${track.name}" of "${groupId}"`);
+      return;
+    }
+    const mainDetails = this.mainDetails;
+    if (!mainDetails || newDetails.endCC > mainDetails.endCC || mainDetails.expired) {
+      this.cachedTrackLoadedData = data;
+      if (this.state !== State.STOPPED) {
+        this.state = State.WAITING_TRACK;
+      }
+      return;
+    }
+    this.cachedTrackLoadedData = null;
+    this.log(`Audio track ${trackId} "${track.name}" of "${groupId}" loaded [${newDetails.startSN},${newDetails.endSN}]${newDetails.lastPartSn ? `[part-${newDetails.lastPartSn}-${newDetails.lastPartIndex}]` : ''},duration:${newDetails.totalduration}`);
+    const trackLevel = levels[trackId];
+    let sliding = 0;
+    if (newDetails.live || (_trackLevel$details = trackLevel.details) != null && _trackLevel$details.live) {
+      this.checkLiveUpdate(newDetails);
+      if (newDetails.deltaUpdateFailed) {
+        return;
+      }
+      if (trackLevel.details) {
+        var _this$levelLastLoaded;
+        sliding = this.alignPlaylists(newDetails, trackLevel.details, (_this$levelLastLoaded = this.levelLastLoaded) == null ? void 0 : _this$levelLastLoaded.details);
+      }
+      if (!newDetails.alignedSliding) {
+        // Align audio rendition with the "main" playlist on discontinuity change
+        // or program-date-time (PDT)
+        alignDiscontinuities(newDetails, mainDetails);
+        if (!newDetails.alignedSliding) {
+          alignMediaPlaylistByPDT(newDetails, mainDetails);
+        }
+        sliding = newDetails.fragmentStart;
+      }
+    }
+    trackLevel.details = newDetails;
+    this.levelLastLoaded = trackLevel;
+
+    // compute start position if we are aligned with the main playlist
+    if (!this.startFragRequested) {
+      this.setStartPosition(mainDetails, sliding);
+    }
+    this.hls.trigger(Events.AUDIO_TRACK_UPDATED, {
+      details: newDetails,
+      id: trackId,
+      groupId: data.groupId
+    });
+
+    // only switch back to IDLE state if we were waiting for track to start downloading a new fragment
+    if (this.state === State.WAITING_TRACK && !this.waitForCdnTuneIn(newDetails)) {
+      this.state = State.IDLE;
+    }
+
+    // trigger handler right now
+    this.tick();
+  }
+  _handleFragmentLoadProgress(data) {
+    var _frag$initSegment;
+    const frag = data.frag;
+    const {
+      part,
+      payload
+    } = data;
+    const {
+      config,
+      trackId,
+      levels
+    } = this;
+    if (!levels) {
+      this.warn(`Audio tracks were reset while fragment load was in progress. Fragment ${frag.sn} of level ${frag.level} will not be buffered`);
+      return;
+    }
+    const track = levels[trackId];
+    if (!track) {
+      this.warn('Audio track is undefined on fragment load progress');
+      return;
+    }
+    const details = track.details;
+    if (!details) {
+      this.warn('Audio track details undefined on fragment load progress');
+      this.removeUnbufferedFrags(frag.start);
+      return;
+    }
+    const audioCodec = config.defaultAudioCodec || track.audioCodec || 'mp4a.40.2';
+    let transmuxer = this.transmuxer;
+    if (!transmuxer) {
+      transmuxer = this.transmuxer = new TransmuxerInterface(this.hls, PlaylistLevelType.AUDIO, this._handleTransmuxComplete.bind(this), this._handleTransmuxerFlush.bind(this));
+    }
+
+    // Check if we have video initPTS
+    // If not we need to wait for it
+    const initPTS = this.initPTS[frag.cc];
+    const initSegmentData = (_frag$initSegment = frag.initSegment) == null ? void 0 : _frag$initSegment.data;
+    if (initPTS !== undefined) {
+      // this.log(`Transmuxing ${sn} of [${details.startSN} ,${details.endSN}],track ${trackId}`);
+      // time Offset is accurate if level PTS is known, or if playlist is not sliding (not live)
+      const accurateTimeOffset = false; // details.PTSKnown || !details.live;
+      const partIndex = part ? part.index : -1;
+      const partial = partIndex !== -1;
+      const chunkMeta = new ChunkMetadata(frag.level, frag.sn, frag.stats.chunkCount, payload.byteLength, partIndex, partial);
+      transmuxer.push(payload, initSegmentData, audioCodec, '', frag, part, details.totalduration, accurateTimeOffset, chunkMeta, initPTS);
+    } else {
+      this.log(`Unknown video PTS for cc ${frag.cc}, waiting for video PTS before demuxing audio frag ${frag.sn} of [${details.startSN} ,${details.endSN}],track ${trackId}`);
+      const {
+        cache
+      } = this.waitingData = this.waitingData || {
+        frag,
+        part,
+        cache: new ChunkCache(),
+        complete: false
+      };
+      cache.push(new Uint8Array(payload));
+      if (this.state !== State.STOPPED) {
+        this.state = State.WAITING_INIT_PTS;
+      }
+    }
+  }
+  _handleFragmentLoadComplete(fragLoadedData) {
+    if (this.waitingData) {
+      this.waitingData.complete = true;
+      return;
+    }
+    super._handleFragmentLoadComplete(fragLoadedData);
+  }
+  onBufferReset(/* event: Events.BUFFER_RESET */
+  ) {
+    // reset reference to sourcebuffers
+    this.mediaBuffer = null;
+  }
+  onBufferCreated(event, data) {
+    this.bufferFlushed = this.flushing = false;
+    const audioTrack = data.tracks.audio;
+    if (audioTrack) {
+      this.mediaBuffer = audioTrack.buffer || null;
+    }
+  }
+  onFragLoading(event, data) {
+    if (!this.audioOnly && data.frag.type === PlaylistLevelType.MAIN && isMediaFragment(data.frag)) {
+      this.mainFragLoading = data;
+      if (this.state === State.IDLE) {
+        this.tick();
+      }
+    }
+  }
+  onFragBuffered(event, data) {
+    const {
+      frag,
+      part
+    } = data;
+    if (frag.type !== PlaylistLevelType.AUDIO) {
+      if (!this.audioOnly && frag.type === PlaylistLevelType.MAIN && !frag.elementaryStreams.video && !frag.elementaryStreams.audiovideo) {
+        this.audioOnly = true;
+        this.mainFragLoading = null;
+      }
+      return;
+    }
+    if (this.fragContextChanged(frag)) {
+      // If a level switch was requested while a fragment was buffering, it will emit the FRAG_BUFFERED event upon completion
+      // Avoid setting state back to IDLE or concluding the audio switch; otherwise, the switched-to track will not buffer
+      this.warn(`Fragment ${frag.sn}${part ? ' p: ' + part.index : ''} of level ${frag.level} finished buffering, but was aborted. state: ${this.state}, audioSwitch: ${this.switchingTrack ? this.switchingTrack.name : 'false'}`);
+      return;
+    }
+    if (isMediaFragment(frag)) {
+      this.fragPrevious = frag;
+      const track = this.switchingTrack;
+      if (track) {
+        this.bufferedTrack = track;
+        this.switchingTrack = null;
+        this.hls.trigger(Events.AUDIO_TRACK_SWITCHED, _objectSpread2({}, track));
+      }
+    }
+    this.fragBufferedComplete(frag, part);
+    if (this.media) {
+      this.tick();
+    }
+  }
+  onError(event, data) {
+    var _data$context;
+    if (data.fatal) {
+      this.state = State.ERROR;
+      return;
+    }
+    switch (data.details) {
+      case ErrorDetails.FRAG_GAP:
+      case ErrorDetails.FRAG_PARSING_ERROR:
+      case ErrorDetails.FRAG_DECRYPT_ERROR:
+      case ErrorDetails.FRAG_LOAD_ERROR:
+      case ErrorDetails.FRAG_LOAD_TIMEOUT:
+      case ErrorDetails.KEY_LOAD_ERROR:
+      case ErrorDetails.KEY_LOAD_TIMEOUT:
+        this.onFragmentOrKeyLoadError(PlaylistLevelType.AUDIO, data);
+        break;
+      case ErrorDetails.AUDIO_TRACK_LOAD_ERROR:
+      case ErrorDetails.AUDIO_TRACK_LOAD_TIMEOUT:
+      case ErrorDetails.LEVEL_PARSING_ERROR:
+        // in case of non fatal error while loading track, if not retrying to load track, switch back to IDLE
+        if (!data.levelRetry && this.state === State.WAITING_TRACK && ((_data$context = data.context) == null ? void 0 : _data$context.type) === PlaylistContextType.AUDIO_TRACK) {
+          this.state = State.IDLE;
+        }
+        break;
+      case ErrorDetails.BUFFER_ADD_CODEC_ERROR:
+      case ErrorDetails.BUFFER_APPEND_ERROR:
+        if (data.parent !== 'audio') {
+          return;
+        }
+        if (!this.reduceLengthAndFlushBuffer(data)) {
+          this.resetLoadingState();
+        }
+        break;
+      case ErrorDetails.BUFFER_FULL_ERROR:
+        if (data.parent !== 'audio') {
+          return;
+        }
+        if (this.reduceLengthAndFlushBuffer(data)) {
+          this.bufferedTrack = null;
+          super.flushMainBuffer(0, Number.POSITIVE_INFINITY, 'audio');
+        }
+        break;
+      case ErrorDetails.INTERNAL_EXCEPTION:
+        this.recoverWorkerError(data);
+        break;
+    }
+  }
+  onBufferFlushing(event, {
+    type
+  }) {
+    if (type !== ElementaryStreamTypes.VIDEO) {
+      this.flushing = true;
+    }
+  }
+  onBufferFlushed(event, {
+    type
+  }) {
+    if (type !== ElementaryStreamTypes.VIDEO) {
+      this.flushing = false;
+      this.bufferFlushed = true;
+      if (this.state === State.ENDED) {
+        this.state = State.IDLE;
+      }
+      const mediaBuffer = this.mediaBuffer || this.media;
+      if (mediaBuffer) {
+        this.afterBufferFlushed(mediaBuffer, type, PlaylistLevelType.AUDIO);
+        this.tick();
+      }
+    }
+  }
+  _handleTransmuxComplete(transmuxResult) {
+    var _id3$samples;
+    const id = 'audio';
+    const {
+      hls
+    } = this;
+    const {
+      remuxResult,
+      chunkMeta
+    } = transmuxResult;
+    const context = this.getCurrentContext(chunkMeta);
+    if (!context) {
+      this.resetWhenMissingContext(chunkMeta);
+      return;
+    }
+    const {
+      frag,
+      part,
+      level
+    } = context;
+    const {
+      details
+    } = level;
+    const {
+      audio,
+      text,
+      id3,
+      initSegment
+    } = remuxResult;
+
+    // Check if the current fragment has been aborted. We check this by first seeing if we're still playing the current level.
+    // If we are, subsequently check if the currently loading fragment (fragCurrent) has changed.
+    if (this.fragContextChanged(frag) || !details) {
+      this.fragmentTracker.removeFragment(frag);
+      return;
+    }
+    this.state = State.PARSING;
+    if (this.switchingTrack && audio) {
+      this.completeAudioSwitch(this.switchingTrack);
+    }
+    if (initSegment != null && initSegment.tracks) {
+      const mapFragment = frag.initSegment || frag;
+      if (this.unhandledEncryptionError(initSegment, frag)) {
+        return;
+      }
+      this._bufferInitSegment(level, initSegment.tracks, mapFragment, chunkMeta);
+      hls.trigger(Events.FRAG_PARSING_INIT_SEGMENT, {
+        frag: mapFragment,
+        id,
+        tracks: initSegment.tracks
+      });
+      // Only flush audio from old audio tracks when PTS is known on new audio track
+    }
+    if (audio) {
+      const {
+        startPTS,
+        endPTS,
+        startDTS,
+        endDTS
+      } = audio;
+      if (part) {
+        part.elementaryStreams[ElementaryStreamTypes.AUDIO] = {
+          startPTS,
+          endPTS,
+          startDTS,
+          endDTS
+        };
+      }
+      frag.setElementaryStreamInfo(ElementaryStreamTypes.AUDIO, startPTS, endPTS, startDTS, endDTS);
+      this.bufferFragmentData(audio, frag, part, chunkMeta);
+    }
+    if (id3 != null && (_id3$samples = id3.samples) != null && _id3$samples.length) {
+      const emittedID3 = _extends({
+        id,
+        frag,
+        details
+      }, id3);
+      hls.trigger(Events.FRAG_PARSING_METADATA, emittedID3);
+    }
+    if (text) {
+      const emittedText = _extends({
+        id,
+        frag,
+        details
+      }, text);
+      hls.trigger(Events.FRAG_PARSING_USERDATA, emittedText);
+    }
+  }
+  _bufferInitSegment(currentLevel, tracks, frag, chunkMeta) {
+    if (this.state !== State.PARSING) {
+      return;
+    }
+    // delete any video track found on audio transmuxer
+    if (tracks.video) {
+      delete tracks.video;
+    }
+    if (tracks.audiovideo) {
+      delete tracks.audiovideo;
+    }
+
+    // include levelCodec in audio and video tracks
+    if (!tracks.audio) {
+      return;
+    }
+    const track = tracks.audio;
+    track.id = PlaylistLevelType.AUDIO;
+    const variantAudioCodecs = currentLevel.audioCodec;
+    this.log(`Init audio buffer, container:${track.container}, codecs[level/parsed]=[${variantAudioCodecs}/${track.codec}]`);
+    // SourceBuffer will use track.levelCodec if defined
+    if (variantAudioCodecs && variantAudioCodecs.split(',').length === 1) {
+      track.levelCodec = variantAudioCodecs;
+    }
+    this.hls.trigger(Events.BUFFER_CODECS, tracks);
+    const initSegment = track.initSegment;
+    if (initSegment != null && initSegment.byteLength) {
+      const segment = {
+        type: 'audio',
+        frag,
+        part: null,
+        chunkMeta,
+        parent: frag.type,
+        data: initSegment
+      };
+      this.hls.trigger(Events.BUFFER_APPENDING, segment);
+    }
+    // trigger handler right now
+    this.tickImmediate();
+  }
+  loadFragment(frag, track, targetBufferTime) {
+    // only load if fragment is not loaded or if in audio switch
+    const fragState = this.fragmentTracker.getState(frag);
+
+    // we force a frag loading in audio switch as fragment tracker might not have evicted previous frags in case of quick audio switch
+    if (this.switchingTrack || fragState === FragmentState.NOT_LOADED || fragState === FragmentState.PARTIAL) {
+      var _track$details;
+      if (!isMediaFragment(frag)) {
+        this._loadInitSegment(frag, track);
+      } else if ((_track$details = track.details) != null && _track$details.live && !this.initPTS[frag.cc]) {
+        this.log(`Waiting for video PTS in continuity counter ${frag.cc} of live stream before loading audio fragment ${frag.sn} of level ${this.trackId}`);
+        this.state = State.WAITING_INIT_PTS;
+        const mainDetails = this.mainDetails;
+        if (mainDetails && mainDetails.fragmentStart !== track.details.fragmentStart) {
+          alignMediaPlaylistByPDT(track.details, mainDetails);
+        }
+      } else {
+        super.loadFragment(frag, track, targetBufferTime);
+      }
+    } else {
+      this.clearTrackerIfNeeded(frag);
+    }
+  }
+  flushAudioIfNeeded(switchingTrack) {
+    if (this.media && this.bufferedTrack) {
+      const {
+        name,
+        lang,
+        assocLang,
+        characteristics,
+        audioCodec,
+        channels
+      } = this.bufferedTrack;
+      if (!matchesOption({
+        name,
+        lang,
+        assocLang,
+        characteristics,
+        audioCodec,
+        channels
+      }, switchingTrack, audioMatchPredicate)) {
+        if (useAlternateAudio(switchingTrack.url, this.hls)) {
+          this.log('Switching audio track : flushing all audio');
+          super.flushMainBuffer(0, Number.POSITIVE_INFINITY, 'audio');
+          this.bufferedTrack = null;
+        } else {
+          // Main is being buffered. Set bufferedTrack so that it is flushed when switching back to alt-audio
+          this.bufferedTrack = switchingTrack;
+        }
+      }
+    }
+  }
+  completeAudioSwitch(switchingTrack) {
+    const {
+      hls
+    } = this;
+    this.flushAudioIfNeeded(switchingTrack);
+    this.bufferedTrack = switchingTrack;
+    this.switchingTrack = null;
+    hls.trigger(Events.AUDIO_TRACK_SWITCHED, _objectSpread2({}, switchingTrack));
+  }
+}
+
+class BasePlaylistController extends Logger {
+  constructor(hls, logPrefix) {
+    super(logPrefix, hls.logger);
+    this.hls = void 0;
+    this.canLoad = false;
+    this.timer = -1;
+    this.hls = hls;
+  }
+  destroy() {
+    this.clearTimer();
+    // @ts-ignore
+    this.hls = this.log = this.warn = null;
+  }
+  clearTimer() {
+    if (this.timer !== -1) {
+      self.clearTimeout(this.timer);
+      this.timer = -1;
+    }
+  }
+  startLoad() {
+    this.canLoad = true;
+    this.loadPlaylist();
+  }
+  stopLoad() {
+    this.canLoad = false;
+    this.clearTimer();
+  }
+  switchParams(playlistUri, previous, current) {
+    const renditionReports = previous == null ? void 0 : previous.renditionReports;
+    if (renditionReports) {
+      let foundIndex = -1;
+      for (let i = 0; i < renditionReports.length; i++) {
+        const attr = renditionReports[i];
+        let uri;
+        try {
+          uri = new self.URL(attr.URI, previous.url).href;
+        } catch (error) {
+          this.warn(`Could not construct new URL for Rendition Report: ${error}`);
+          uri = attr.URI || '';
+        }
+        // Use exact match. Otherwise, the last partial match, if any, will be used
+        // (Playlist URI includes a query string that the Rendition Report does not)
+        if (uri === playlistUri) {
+          foundIndex = i;
+          break;
+        } else if (uri === playlistUri.substring(0, uri.length)) {
+          foundIndex = i;
+        }
+      }
+      if (foundIndex !== -1) {
+        const attr = renditionReports[foundIndex];
+        const msn = parseInt(attr['LAST-MSN']) || previous.lastPartSn;
+        let part = parseInt(attr['LAST-PART']) || previous.lastPartIndex;
+        if (this.hls.config.lowLatencyMode) {
+          const currentGoal = Math.min(previous.age - previous.partTarget, previous.targetduration);
+          if (part >= 0 && currentGoal > previous.partTarget) {
+            part += 1;
+          }
+        }
+        const skip = current && getSkipValue(current);
+        return new HlsUrlParameters(msn, part >= 0 ? part : undefined, skip);
+      }
+    }
+  }
+  loadPlaylist(hlsUrlParameters) {
+    // Loading is handled by the subclasses
+    this.clearTimer();
+  }
+  loadingPlaylist(playlist, hlsUrlParameters) {
+    // Loading is handled by the subclasses
+    this.clearTimer();
+  }
+  shouldLoadPlaylist(playlist) {
+    return this.canLoad && !!playlist && !!playlist.url && (!playlist.details || playlist.details.live);
+  }
+  getUrlWithDirectives(uri, hlsUrlParameters) {
+    if (hlsUrlParameters) {
+      try {
+        return hlsUrlParameters.addDirectives(uri);
+      } catch (error) {
+        this.warn(`Could not construct new URL with HLS Delivery Directives: ${error}`);
+      }
+    }
+    return uri;
+  }
+  playlistLoaded(index, data, previousDetails) {
+    const {
+      details,
+      stats
+    } = data;
+
+    // Set last updated date-time
+    const now = self.performance.now();
+    const elapsed = stats.loading.first ? Math.max(0, now - stats.loading.first) : 0;
+    details.advancedDateTime = Date.now() - elapsed;
+
+    // shift fragment starts with timelineOffset
+    const timelineOffset = this.hls.config.timelineOffset;
+    if (timelineOffset !== details.appliedTimelineOffset) {
+      const offset = Math.max(timelineOffset || 0, 0);
+      details.appliedTimelineOffset = offset;
+      details.fragments.forEach(frag => {
+        frag.setStart(frag.playlistOffset + offset);
+      });
+    }
+
+    // if current playlist is a live playlist, arm a timer to reload it
+    if (details.live || previousDetails != null && previousDetails.live) {
+      const levelOrTrack = 'levelInfo' in data ? data.levelInfo : data.track;
+      details.reloaded(previousDetails);
+      // Merge live playlists to adjust fragment starts and fill in delta playlist skipped segments
+      if (previousDetails && details.fragments.length > 0) {
+        mergeDetails(previousDetails, details, this);
+        const error = details.playlistParsingError;
+        if (error) {
+          this.warn(error);
+          const hls = this.hls;
+          if (!hls.config.ignorePlaylistParsingErrors) {
+            var _details$fragments$;
+            const {
+              networkDetails
+            } = data;
+            hls.trigger(Events.ERROR, {
+              type: ErrorTypes.NETWORK_ERROR,
+              details: ErrorDetails.LEVEL_PARSING_ERROR,
+              fatal: false,
+              url: details.url,
+              error,
+              reason: error.message,
+              level: data.level || undefined,
+              parent: (_details$fragments$ = details.fragments[0]) == null ? void 0 : _details$fragments$.type,
+              networkDetails,
+              stats
+            });
+            return;
+          }
+          details.playlistParsingError = null;
+        }
+      }
+      if (details.requestScheduled === -1) {
+        details.requestScheduled = stats.loading.start;
+      }
+      const bufferInfo = this.hls.mainForwardBufferInfo;
+      const position = bufferInfo ? bufferInfo.end - bufferInfo.len : 0;
+      const distanceToLiveEdgeMs = (details.edge - position) * 1000;
+      const reloadInterval = computeReloadInterval(details, distanceToLiveEdgeMs);
+      if (details.requestScheduled + reloadInterval < now) {
+        details.requestScheduled = now;
+      } else {
+        details.requestScheduled += reloadInterval;
+      }
+      this.log(`live playlist ${index} ${details.advanced ? 'REFRESHED ' + details.lastPartSn + '-' + details.lastPartIndex : details.updated ? 'UPDATED' : 'MISSED'}`);
+      if (!this.canLoad || !details.live) {
+        return;
+      }
+      let deliveryDirectives;
+      let msn = undefined;
+      let part = undefined;
+      if (details.canBlockReload && details.endSN && details.advanced) {
+        // Load level with LL-HLS delivery directives
+        const lowLatencyMode = this.hls.config.lowLatencyMode;
+        const lastPartSn = details.lastPartSn;
+        const endSn = details.endSN;
+        const lastPartIndex = details.lastPartIndex;
+        const hasParts = lastPartIndex !== -1;
+        const atLastPartOfSegment = lastPartSn === endSn;
+        if (hasParts) {
+          // When low latency mode is disabled, request the last part of the next segment
+          if (atLastPartOfSegment) {
+            msn = endSn + 1;
+            part = lowLatencyMode ? 0 : lastPartIndex;
+          } else {
+            msn = lastPartSn;
+            part = lowLatencyMode ? lastPartIndex + 1 : details.maxPartIndex;
+          }
+        } else {
+          msn = endSn + 1;
+        }
+        // Low-Latency CDN Tune-in: "age" header and time since load indicates we're behind by more than one part
+        // Update directives to obtain the Playlist that has the estimated additional duration of media
+        const lastAdvanced = details.age;
+        const cdnAge = lastAdvanced + details.ageHeader;
+        let currentGoal = Math.min(cdnAge - details.partTarget, details.targetduration * 1.5);
+        if (currentGoal > 0) {
+          if (cdnAge > details.targetduration * 3) {
+            // Omit segment and part directives when the last response was more than 3 target durations ago,
+            this.log(`Playlist last advanced ${lastAdvanced.toFixed(2)}s ago. Omitting segment and part directives.`);
+            msn = undefined;
+            part = undefined;
+          } else if (previousDetails != null && previousDetails.tuneInGoal && cdnAge - details.partTarget > previousDetails.tuneInGoal) {
+            // If we attempted to get the next or latest playlist update, but currentGoal increased,
+            // then we either can't catchup, or the "age" header cannot be trusted.
+            this.warn(`CDN Tune-in goal increased from: ${previousDetails.tuneInGoal} to: ${currentGoal} with playlist age: ${details.age}`);
+            currentGoal = 0;
+          } else {
+            const segments = Math.floor(currentGoal / details.targetduration);
+            msn += segments;
+            if (part !== undefined) {
+              const parts = Math.round(currentGoal % details.targetduration / details.partTarget);
+              part += parts;
+            }
+            this.log(`CDN Tune-in age: ${details.ageHeader}s last advanced ${lastAdvanced.toFixed(2)}s goal: ${currentGoal} skip sn ${segments} to part ${part}`);
+          }
+          details.tuneInGoal = currentGoal;
+        }
+        deliveryDirectives = this.getDeliveryDirectives(details, data.deliveryDirectives, msn, part);
+        if (lowLatencyMode || !atLastPartOfSegment) {
+          details.requestScheduled = now;
+          this.loadingPlaylist(levelOrTrack, deliveryDirectives);
+          return;
+        }
+      } else if (details.canBlockReload || details.canSkipUntil) {
+        deliveryDirectives = this.getDeliveryDirectives(details, data.deliveryDirectives, msn, part);
+      }
+      if (deliveryDirectives && msn !== undefined && details.canBlockReload) {
+        details.requestScheduled = stats.loading.first + Math.max(reloadInterval - elapsed * 2, reloadInterval / 2);
+      }
+      this.scheduleLoading(levelOrTrack, deliveryDirectives, details);
+    } else {
+      this.clearTimer();
+    }
+  }
+  scheduleLoading(levelOrTrack, deliveryDirectives, updatedDetails) {
+    const details = updatedDetails || levelOrTrack.details;
+    if (!details) {
+      this.loadingPlaylist(levelOrTrack, deliveryDirectives);
+      return;
+    }
+    const now = self.performance.now();
+    const requestScheduled = details.requestScheduled;
+    if (now >= requestScheduled) {
+      this.loadingPlaylist(levelOrTrack, deliveryDirectives);
+      return;
+    }
+    const estimatedTimeUntilUpdate = requestScheduled - now;
+    this.log(`reload live playlist ${levelOrTrack.name || levelOrTrack.bitrate + 'bps'} in ${Math.round(estimatedTimeUntilUpdate)} ms`);
+    this.clearTimer();
+    this.timer = self.setTimeout(() => this.loadingPlaylist(levelOrTrack, deliveryDirectives), estimatedTimeUntilUpdate);
+  }
+  getDeliveryDirectives(details, previousDeliveryDirectives, msn, part) {
+    let skip = getSkipValue(details);
+    if (previousDeliveryDirectives != null && previousDeliveryDirectives.skip && details.deltaUpdateFailed) {
+      msn = previousDeliveryDirectives.msn;
+      part = previousDeliveryDirectives.part;
+      skip = HlsSkip.No;
+    }
+    return new HlsUrlParameters(msn, part, skip);
+  }
+  checkRetry(errorEvent) {
+    const errorDetails = errorEvent.details;
+    const isTimeout = isTimeoutError(errorEvent);
+    const errorAction = errorEvent.errorAction;
+    const {
+      action,
+      retryCount = 0,
+      retryConfig
+    } = errorAction || {};
+    const retry = !!errorAction && !!retryConfig && (action === NetworkErrorAction.RetryRequest || !errorAction.resolved && action === NetworkErrorAction.SendAlternateToPenaltyBox);
+    if (retry) {
+      var _errorEvent$context;
+      if (retryCount >= retryConfig.maxNumRetry) {
+        return false;
+      }
+      if (isTimeout && (_errorEvent$context = errorEvent.context) != null && _errorEvent$context.deliveryDirectives) {
+        // The LL-HLS request already timed out so retry immediately
+        this.warn(`Retrying playlist loading ${retryCount + 1}/${retryConfig.maxNumRetry} after "${errorDetails}" without delivery-directives`);
+        this.loadPlaylist();
+      } else {
+        const delay = getRetryDelay(retryConfig, retryCount);
+        // Schedule level/track reload
+        this.clearTimer();
+        this.timer = self.setTimeout(() => this.loadPlaylist(), delay);
+        this.warn(`Retrying playlist loading ${retryCount + 1}/${retryConfig.maxNumRetry} after "${errorDetails}" in ${delay}ms`);
+      }
+      // `levelRetry = true` used to inform other controllers that a retry is happening
+      errorEvent.levelRetry = true;
+      errorAction.resolved = true;
+    }
+    return retry;
+  }
+}
+
+function subtitleOptionsIdentical(trackList1, trackList2) {
+  if (trackList1.length !== trackList2.length) {
+    return false;
+  }
+  for (let i = 0; i < trackList1.length; i++) {
+    if (!mediaAttributesIdentical(trackList1[i].attrs, trackList2[i].attrs)) {
+      return false;
+    }
+  }
+  return true;
+}
+function mediaAttributesIdentical(attrs1, attrs2, customAttributes) {
+  // Media options with the same rendition ID must be bit identical
+  const stableRenditionId = attrs1['STABLE-RENDITION-ID'];
+  if (stableRenditionId && !customAttributes) {
+    return stableRenditionId === attrs2['STABLE-RENDITION-ID'];
+  }
+  // When rendition ID is not present, compare attributes
+  return !(customAttributes || ['LANGUAGE', 'NAME', 'CHARACTERISTICS', 'AUTOSELECT', 'DEFAULT', 'FORCED', 'ASSOC-LANGUAGE']).some(subtitleAttribute => attrs1[subtitleAttribute] !== attrs2[subtitleAttribute]);
+}
+function subtitleTrackMatchesTextTrack(subtitleTrack, textTrack) {
+  return textTrack.label.toLowerCase() === subtitleTrack.name.toLowerCase() && (!textTrack.language || textTrack.language.toLowerCase() === (subtitleTrack.lang || '').toLowerCase());
+}
+
+class AudioTrackController extends BasePlaylistController {
+  constructor(hls) {
+    super(hls, 'audio-track-controller');
+    this.tracks = [];
+    this.groupIds = null;
+    this.tracksInGroup = [];
+    this.trackId = -1;
+    this.currentTrack = null;
+    this.selectDefaultTrack = true;
+    this.registerListeners();
+  }
+  registerListeners() {
+    const {
+      hls
+    } = this;
+    hls.on(Events.MANIFEST_LOADING, this.onManifestLoading, this);
+    hls.on(Events.MANIFEST_PARSED, this.onManifestParsed, this);
+    hls.on(Events.LEVEL_LOADING, this.onLevelLoading, this);
+    hls.on(Events.LEVEL_SWITCHING, this.onLevelSwitching, this);
+    hls.on(Events.AUDIO_TRACK_LOADED, this.onAudioTrackLoaded, this);
+    hls.on(Events.ERROR, this.onError, this);
+  }
+  unregisterListeners() {
+    const {
+      hls
+    } = this;
+    hls.off(Events.MANIFEST_LOADING, this.onManifestLoading, this);
+    hls.off(Events.MANIFEST_PARSED, this.onManifestParsed, this);
+    hls.off(Events.LEVEL_LOADING, this.onLevelLoading, this);
+    hls.off(Events.LEVEL_SWITCHING, this.onLevelSwitching, this);
+    hls.off(Events.AUDIO_TRACK_LOADED, this.onAudioTrackLoaded, this);
+    hls.off(Events.ERROR, this.onError, this);
+  }
+  destroy() {
+    this.unregisterListeners();
+    this.tracks.length = 0;
+    this.tracksInGroup.length = 0;
+    this.currentTrack = null;
+    super.destroy();
+  }
+  onManifestLoading() {
+    this.tracks = [];
+    this.tracksInGroup = [];
+    this.groupIds = null;
+    this.currentTrack = null;
+    this.trackId = -1;
+    this.selectDefaultTrack = true;
+  }
+  onManifestParsed(event, data) {
+    this.tracks = data.audioTracks || [];
+  }
+  onAudioTrackLoaded(event, data) {
+    const {
+      id,
+      groupId,
+      details
+    } = data;
+    const trackInActiveGroup = this.tracksInGroup[id];
+    if (!trackInActiveGroup || trackInActiveGroup.groupId !== groupId) {
+      this.warn(`Audio track with id:${id} and group:${groupId} not found in active group ${trackInActiveGroup == null ? void 0 : trackInActiveGroup.groupId}`);
+      return;
+    }
+    const curDetails = trackInActiveGroup.details;
+    trackInActiveGroup.details = data.details;
+    this.log(`Audio track ${id} "${trackInActiveGroup.name}" lang:${trackInActiveGroup.lang} group:${groupId} loaded [${details.startSN}-${details.endSN}]`);
+    if (id === this.trackId) {
+      this.playlistLoaded(id, data, curDetails);
+    }
+  }
+  onLevelLoading(event, data) {
+    this.switchLevel(data.level);
+  }
+  onLevelSwitching(event, data) {
+    this.switchLevel(data.level);
+  }
+  switchLevel(levelIndex) {
+    const levelInfo = this.hls.levels[levelIndex];
+    if (!levelInfo) {
+      return;
+    }
+    const audioGroups = levelInfo.audioGroups || null;
+    const currentGroups = this.groupIds;
+    let currentTrack = this.currentTrack;
+    if (!audioGroups || (currentGroups == null ? void 0 : currentGroups.length) !== (audioGroups == null ? void 0 : audioGroups.length) || audioGroups != null && audioGroups.some(groupId => (currentGroups == null ? void 0 : currentGroups.indexOf(groupId)) === -1)) {
+      this.groupIds = audioGroups;
+      this.trackId = -1;
+      this.currentTrack = null;
+      const audioTracks = this.tracks.filter(track => !audioGroups || audioGroups.indexOf(track.groupId) !== -1);
+      if (audioTracks.length) {
+        // Disable selectDefaultTrack if there are no default tracks
+        if (this.selectDefaultTrack && !audioTracks.some(track => track.default)) {
+          this.selectDefaultTrack = false;
+        }
+        // track.id should match hls.audioTracks index
+        audioTracks.forEach((track, i) => {
+          track.id = i;
+        });
+      } else if (!currentTrack && !this.tracksInGroup.length) {
+        // Do not dispatch AUDIO_TRACKS_UPDATED when there were and are no tracks
+        return;
+      }
+      this.tracksInGroup = audioTracks;
+
+      // Find preferred track
+      const audioPreference = this.hls.config.audioPreference;
+      if (!currentTrack && audioPreference) {
+        const groupIndex = findMatchingOption(audioPreference, audioTracks, audioMatchPredicate);
+        if (groupIndex > -1) {
+          currentTrack = audioTracks[groupIndex];
+        } else {
+          const allIndex = findMatchingOption(audioPreference, this.tracks);
+          currentTrack = this.tracks[allIndex];
+        }
+      }
+
+      // Select initial track
+      let trackId = this.findTrackId(currentTrack);
+      if (trackId === -1 && currentTrack) {
+        trackId = this.findTrackId(null);
+      }
+
+      // Dispatch events and load track if needed
+      const audioTracksUpdated = {
+        audioTracks
+      };
+      this.log(`Updating audio tracks, ${audioTracks.length} track(s) found in group(s): ${audioGroups == null ? void 0 : audioGroups.join(',')}`);
+      this.hls.trigger(Events.AUDIO_TRACKS_UPDATED, audioTracksUpdated);
+      const selectedTrackId = this.trackId;
+      if (trackId !== -1 && selectedTrackId === -1) {
+        this.setAudioTrack(trackId);
+      } else if (audioTracks.length && selectedTrackId === -1) {
+        var _this$groupIds;
+        const error = new Error(`No audio track selected for current audio group-ID(s): ${(_this$groupIds = this.groupIds) == null ? void 0 : _this$groupIds.join(',')} track count: ${audioTracks.length}`);
+        this.warn(error.message);
+        this.hls.trigger(Events.ERROR, {
+          type: ErrorTypes.MEDIA_ERROR,
+          details: ErrorDetails.AUDIO_TRACK_LOAD_ERROR,
+          fatal: true,
+          error
+        });
+      }
+    }
+  }
+  onError(event, data) {
+    if (data.fatal || !data.context) {
+      return;
+    }
+    if (data.context.type === PlaylistContextType.AUDIO_TRACK && data.context.id === this.trackId && (!this.groupIds || this.groupIds.indexOf(data.context.groupId) !== -1)) {
+      this.checkRetry(data);
+    }
+  }
+  get allAudioTracks() {
+    return this.tracks;
+  }
+  get audioTracks() {
+    return this.tracksInGroup;
+  }
+  get audioTrack() {
+    return this.trackId;
+  }
+  set audioTrack(newId) {
+    // If audio track is selected from API then don't choose from the manifest default track
+    this.selectDefaultTrack = false;
+    this.setAudioTrack(newId);
+  }
+  setAudioOption(audioOption) {
+    const hls = this.hls;
+    hls.config.audioPreference = audioOption;
+    if (audioOption) {
+      const allAudioTracks = this.allAudioTracks;
+      this.selectDefaultTrack = false;
+      if (allAudioTracks.length) {
+        // First see if current option matches (no switch op)
+        const currentTrack = this.currentTrack;
+        if (currentTrack && matchesOption(audioOption, currentTrack, audioMatchPredicate)) {
+          return currentTrack;
+        }
+        // Find option in available tracks (tracksInGroup)
+        const groupIndex = findMatchingOption(audioOption, this.tracksInGroup, audioMatchPredicate);
+        if (groupIndex > -1) {
+          const track = this.tracksInGroup[groupIndex];
+          this.setAudioTrack(groupIndex);
+          return track;
+        } else if (currentTrack) {
+          // Find option in nearest level audio group
+          let searchIndex = hls.loadLevel;
+          if (searchIndex === -1) {
+            searchIndex = hls.firstAutoLevel;
+          }
+          const switchIndex = findClosestLevelWithAudioGroup(audioOption, hls.levels, allAudioTracks, searchIndex, audioMatchPredicate);
+          if (switchIndex === -1) {
+            // could not find matching variant
+            return null;
+          }
+          // and switch level to acheive the audio group switch
+          hls.nextLoadLevel = switchIndex;
+        }
+        if (audioOption.channels || audioOption.audioCodec) {
+          // Could not find a match with codec / channels predicate
+          // Find a match without channels or codec
+          const withoutCodecAndChannelsMatch = findMatchingOption(audioOption, allAudioTracks);
+          if (withoutCodecAndChannelsMatch > -1) {
+            return allAudioTracks[withoutCodecAndChannelsMatch];
+          }
+        }
+      }
+    }
+    return null;
+  }
+  setAudioTrack(newId) {
+    const tracks = this.tracksInGroup;
+
+    // check if level idx is valid
+    if (newId < 0 || newId >= tracks.length) {
+      this.warn(`Invalid audio track id: ${newId}`);
+      return;
+    }
+    this.selectDefaultTrack = false;
+    const lastTrack = this.currentTrack;
+    const track = tracks[newId];
+    const trackLoaded = track.details && !track.details.live;
+    if (newId === this.trackId && track === lastTrack && trackLoaded) {
+      return;
+    }
+    this.log(`Switching to audio-track ${newId} "${track.name}" lang:${track.lang} group:${track.groupId} channels:${track.channels}`);
+    this.trackId = newId;
+    this.currentTrack = track;
+    this.hls.trigger(Events.AUDIO_TRACK_SWITCHING, _objectSpread2({}, track));
+    // Do not reload track unless live
+    if (trackLoaded) {
+      return;
+    }
+    const hlsUrlParameters = this.switchParams(track.url, lastTrack == null ? void 0 : lastTrack.details, track.details);
+    this.loadPlaylist(hlsUrlParameters);
+  }
+  findTrackId(currentTrack) {
+    const audioTracks = this.tracksInGroup;
+    for (let i = 0; i < audioTracks.length; i++) {
+      const track = audioTracks[i];
+      if (this.selectDefaultTrack && !track.default) {
+        continue;
+      }
+      if (!currentTrack || matchesOption(currentTrack, track, audioMatchPredicate)) {
+        return i;
+      }
+    }
+    if (currentTrack) {
+      const {
+        name,
+        lang,
+        assocLang,
+        characteristics,
+        audioCodec,
+        channels
+      } = currentTrack;
+      for (let i = 0; i < audioTracks.length; i++) {
+        const track = audioTracks[i];
+        if (matchesOption({
+          name,
+          lang,
+          assocLang,
+          characteristics,
+          audioCodec,
+          channels
+        }, track, audioMatchPredicate)) {
+          return i;
+        }
+      }
+      for (let i = 0; i < audioTracks.length; i++) {
+        const track = audioTracks[i];
+        if (mediaAttributesIdentical(currentTrack.attrs, track.attrs, ['LANGUAGE', 'ASSOC-LANGUAGE', 'CHARACTERISTICS'])) {
+          return i;
+        }
+      }
+      for (let i = 0; i < audioTracks.length; i++) {
+        const track = audioTracks[i];
+        if (mediaAttributesIdentical(currentTrack.attrs, track.attrs, ['LANGUAGE'])) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }
+  loadPlaylist(hlsUrlParameters) {
+    super.loadPlaylist();
+    const audioTrack = this.currentTrack;
+    if (!this.shouldLoadPlaylist(audioTrack)) {
+      return;
+    }
+    // Do not load audio rendition with URI matching main variant URI
+    if (useAlternateAudio(audioTrack.url, this.hls)) {
+      this.scheduleLoading(audioTrack, hlsUrlParameters);
+    }
+  }
+  loadingPlaylist(audioTrack, hlsUrlParameters) {
+    super.loadingPlaylist(audioTrack, hlsUrlParameters);
+    const id = audioTrack.id;
+    const groupId = audioTrack.groupId;
+    const url = this.getUrlWithDirectives(audioTrack.url, hlsUrlParameters);
+    const details = audioTrack.details;
+    const age = details == null ? void 0 : details.age;
+    this.log(`Loading audio-track ${id} "${audioTrack.name}" lang:${audioTrack.lang} group:${groupId}${(hlsUrlParameters == null ? void 0 : hlsUrlParameters.msn) !== undefined ? ' at sn ' + hlsUrlParameters.msn + ' part ' + hlsUrlParameters.part : ''}${age && details.live ? ' age ' + age.toFixed(1) + (details.type ? ' ' + details.type || '' : '') : ''} ${url}`);
+    this.hls.trigger(Events.AUDIO_TRACK_LOADING, {
+      url,
+      id,
+      groupId,
+      deliveryDirectives: hlsUrlParameters || null,
+      track: audioTrack
+    });
+  }
+}
+
+class BufferOperationQueue {
+  constructor(sourceBufferReference) {
+    this.tracks = void 0;
+    this.queues = {
+      video: [],
+      audio: [],
+      audiovideo: []
+    };
+    this.tracks = sourceBufferReference;
+  }
+  destroy() {
+    this.tracks = this.queues = null;
+  }
+  append(operation, type, pending) {
+    if (this.queues === null || this.tracks === null) {
+      return;
+    }
+    const queue = this.queues[type];
+    queue.push(operation);
+    if (queue.length === 1 && !pending) {
+      this.executeNext(type);
+    }
+  }
+  appendBlocker(type) {
+    return new Promise(resolve => {
+      const operation = {
+        label: 'async-blocker',
+        execute: resolve,
+        onStart: () => {},
+        onComplete: () => {},
+        onError: () => {}
+      };
+      this.append(operation, type);
+    });
+  }
+  prependBlocker(type) {
+    return new Promise(resolve => {
+      if (this.queues) {
+        const operation = {
+          label: 'async-blocker-prepend',
+          execute: resolve,
+          onStart: () => {},
+          onComplete: () => {},
+          onError: () => {}
+        };
+        this.queues[type].unshift(operation);
+      }
+    });
+  }
+  removeBlockers() {
+    if (this.queues === null) {
+      return;
+    }
+    [this.queues.video, this.queues.audio, this.queues.audiovideo].forEach(queue => {
+      var _queue$;
+      const label = (_queue$ = queue[0]) == null ? void 0 : _queue$.label;
+      if (label === 'async-blocker' || label === 'async-blocker-prepend') {
+        queue[0].execute();
+        queue.splice(0, 1);
+      }
+    });
+  }
+  unblockAudio(op) {
+    if (this.queues === null) {
+      return;
+    }
+    const queue = this.queues.audio;
+    if (queue[0] === op) {
+      this.shiftAndExecuteNext('audio');
+    }
+  }
+  executeNext(type) {
+    if (this.queues === null || this.tracks === null) {
+      return;
+    }
+    const queue = this.queues[type];
+    if (queue.length) {
+      const operation = queue[0];
+      try {
+        // Operations are expected to result in an 'updateend' event being fired. If not, the queue will lock. Operations
+        // which do not end with this event must call _onSBUpdateEnd manually
+        operation.execute();
+      } catch (error) {
+        var _this$tracks$type;
+        operation.onError(error);
+        if (this.queues === null || this.tracks === null) {
+          return;
+        }
+
+        // Only shift the current operation off, otherwise the updateend handler will do this for us
+        const sb = (_this$tracks$type = this.tracks[type]) == null ? void 0 : _this$tracks$type.buffer;
+        if (!(sb != null && sb.updating)) {
+          this.shiftAndExecuteNext(type);
+        }
+      }
+    }
+  }
+  shiftAndExecuteNext(type) {
+    if (this.queues === null) {
+      return;
+    }
+    this.queues[type].shift();
+    this.executeNext(type);
+  }
+  current(type) {
+    var _this$queues;
+    return ((_this$queues = this.queues) == null ? void 0 : _this$queues[type][0]) || null;
+  }
+  toString() {
+    const {
+      queues,
+      tracks
+    } = this;
+    if (queues === null || tracks === null) {
+      return `<destroyed>`;
+    }
+    return `
+${this.list('video')}
+${this.list('audio')}
+${this.list('audiovideo')}}`;
+  }
+  list(type) {
+    var _this$queues2, _this$tracks;
+    return (_this$queues2 = this.queues) != null && _this$queues2[type] || (_this$tracks = this.tracks) != null && _this$tracks[type] ? `${type}: (${this.listSbInfo(type)}) ${this.listOps(type)}` : '';
+  }
+  listSbInfo(type) {
+    var _this$tracks2;
+    const track = (_this$tracks2 = this.tracks) == null ? void 0 : _this$tracks2[type];
+    const sb = track == null ? void 0 : track.buffer;
+    if (!sb) {
+      return 'none';
+    }
+    return `SourceBuffer${sb.updating ? ' updating' : ''}${track.ended ? ' ended' : ''}${track.ending ? ' ending' : ''}`;
+  }
+  listOps(type) {
+    var _this$queues3;
+    return ((_this$queues3 = this.queues) == null ? void 0 : _this$queues3[type].map(op => op.label).join(', ')) || '';
+  }
+}
+
+const VIDEO_CODEC_PROFILE_REPLACE = /(avc[1234]|hvc1|hev1|dvh[1e]|vp09|av01)(?:\.[^.,]+)+/;
+const TRACK_REMOVED_ERROR_NAME = 'HlsJsTrackRemovedError';
+class HlsJsTrackRemovedError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = TRACK_REMOVED_ERROR_NAME;
+  }
+}
+class BufferController extends Logger {
+  constructor(hls, fragmentTrack

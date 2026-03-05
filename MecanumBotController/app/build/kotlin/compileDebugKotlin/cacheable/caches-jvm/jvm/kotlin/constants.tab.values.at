@@ -1,0 +1,85 @@
+rSize, pts, samples) {
+  const data = discardEPB(unescapedData);
+  let seiPtr = 0;
+  // skip nal header
+  seiPtr += headerSize;
+  let payloadType = 0;
+  let payloadSize = 0;
+  let b = 0;
+  while (seiPtr < data.length) {
+    payloadType = 0;
+    do {
+      if (seiPtr >= data.length) {
+        break;
+      }
+      b = data[seiPtr++];
+      payloadType += b;
+    } while (b === 0xff);
+
+    // Parse payload size.
+    payloadSize = 0;
+    do {
+      if (seiPtr >= data.length) {
+        break;
+      }
+      b = data[seiPtr++];
+      payloadSize += b;
+    } while (b === 0xff);
+    const leftOver = data.length - seiPtr;
+    // Create a variable to process the payload
+    let payPtr = seiPtr;
+
+    // Increment the seiPtr to the end of the payload
+    if (payloadSize < leftOver) {
+      seiPtr += payloadSize;
+    } else if (payloadSize > leftOver) {
+      // Some type of corruption has happened?
+      logger.error(`Malformed SEI payload. ${payloadSize} is too small, only ${leftOver} bytes left to parse.`);
+      // We might be able to parse some data, but let's be safe and ignore it.
+      break;
+    }
+    if (payloadType === 4) {
+      const countryCode = data[payPtr++];
+      if (countryCode === 181) {
+        const providerCode = readUint16(data, payPtr);
+        payPtr += 2;
+        if (providerCode === 49) {
+          const userStructure = readUint32(data, payPtr);
+          payPtr += 4;
+          if (userStructure === 0x47413934) {
+            const userDataType = data[payPtr++];
+
+            // Raw CEA-608 bytes wrapped in CEA-708 packet
+            if (userDataType === 3) {
+              const firstByte = data[payPtr++];
+              const totalCCs = 0x1f & firstByte;
+              const enabled = 0x40 & firstByte;
+              const totalBytes = enabled ? 2 + totalCCs * 3 : 0;
+              const byteArray = new Uint8Array(totalBytes);
+              if (enabled) {
+                byteArray[0] = firstByte;
+                for (let i = 1; i < totalBytes; i++) {
+                  byteArray[i] = data[payPtr++];
+                }
+              }
+              samples.push({
+                type: userDataType,
+                payloadType,
+                pts,
+                bytes: byteArray
+              });
+            }
+          }
+        }
+      }
+    } else if (payloadType === 5) {
+      if (payloadSize > 16) {
+        const uuidStrArray = [];
+        for (let i = 0; i < 16; i++) {
+          const _b = data[payPtr++].toString(16);
+          uuidStrArray.push(_b.length == 1 ? '0' + _b : _b);
+          if (i === 3 || i === 5 || i === 7 || i === 9) {
+            uuidStrArray.push('-');
+          }
+        }
+        const length = payloadSize -

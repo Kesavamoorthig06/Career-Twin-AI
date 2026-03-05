@@ -1,0 +1,199 @@
+= null;
+    this.lastPTS = null;
+    this.frameIndex = 0;
+  }
+  canParse(data, offset) {
+    return false;
+  }
+  appendFrame(track, data, offset) {}
+
+  // feed incoming data to the front of the parsing pipeline
+  demux(data, timeOffset) {
+    if (this.cachedData) {
+      data = appendUint8Array(this.cachedData, data);
+      this.cachedData = null;
+    }
+    let id3Data = getId3Data(data, 0);
+    let offset = id3Data ? id3Data.length : 0;
+    let lastDataIndex;
+    const track = this._audioTrack;
+    const id3Track = this._id3Track;
+    const timestamp = id3Data ? getId3Timestamp(id3Data) : undefined;
+    const length = data.length;
+    if (this.basePTS === null || this.frameIndex === 0 && isFiniteNumber(timestamp)) {
+      this.basePTS = initPTSFn(timestamp, timeOffset, this.initPTS);
+      this.lastPTS = this.basePTS;
+    }
+    if (this.lastPTS === null) {
+      this.lastPTS = this.basePTS;
+    }
+
+    // more expressive than alternative: id3Data?.length
+    if (id3Data && id3Data.length > 0) {
+      id3Track.samples.push({
+        pts: this.lastPTS,
+        dts: this.lastPTS,
+        data: id3Data,
+        type: MetadataSchema.audioId3,
+        duration: Number.POSITIVE_INFINITY
+      });
+    }
+    while (offset < length) {
+      if (this.canParse(data, offset)) {
+        const frame = this.appendFrame(track, data, offset);
+        if (frame) {
+          this.frameIndex++;
+          this.lastPTS = frame.sample.pts;
+          offset += frame.length;
+          lastDataIndex = offset;
+        } else {
+          offset = length;
+        }
+      } else if (canParseId3(data, offset)) {
+        // after a canParse, a call to getId3Data *should* always returns some data
+        id3Data = getId3Data(data, offset);
+        id3Track.samples.push({
+          pts: this.lastPTS,
+          dts: this.lastPTS,
+          data: id3Data,
+          type: MetadataSchema.audioId3,
+          duration: Number.POSITIVE_INFINITY
+        });
+        offset += id3Data.length;
+        lastDataIndex = offset;
+      } else {
+        offset++;
+      }
+      if (offset === length && lastDataIndex !== length) {
+        const partialData = data.slice(lastDataIndex);
+        if (this.cachedData) {
+          this.cachedData = appendUint8Array(this.cachedData, partialData);
+        } else {
+          this.cachedData = partialData;
+        }
+      }
+    }
+    return {
+      audioTrack: track,
+      videoTrack: dummyTrack(),
+      id3Track,
+      textTrack: dummyTrack()
+    };
+  }
+  demuxSampleAes(data, keyData, timeOffset) {
+    return Promise.reject(new Error(`[${this}] This demuxer does not support Sample-AES decryption`));
+  }
+  flush(timeOffset) {
+    // Parse cache in case of remaining frames.
+    const cachedData = this.cachedData;
+    if (cachedData) {
+      this.cachedData = null;
+      this.demux(cachedData, 0);
+    }
+    return {
+      audioTrack: this._audioTrack,
+      videoTrack: dummyTrack(),
+      id3Track: this._id3Track,
+      textTrack: dummyTrack()
+    };
+  }
+  destroy() {
+    this.cachedData = null;
+    // @ts-ignore
+    this._audioTrack = this._id3Track = undefined;
+  }
+}
+
+/**
+ * Initialize PTS
+ * <p>
+ *    use timestamp unless it is undefined, NaN or Infinity
+ * </p>
+ */
+const initPTSFn = (timestamp, timeOffset, initPTS) => {
+  if (isFiniteNumber(timestamp)) {
+    return timestamp * 90;
+  }
+  const init90kHz = initPTS ? initPTS.baseTime * 90000 / initPTS.timescale : 0;
+  return timeOffset * 90000 + init90kHz;
+};
+
+/**
+ *  MPEG parser helper
+ */
+
+let chromeVersion$1 = null;
+const BitratesMap = [32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+const SamplingRateMap = [44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000];
+const SamplesCoefficients = [
+// MPEG 2.5
+[0,
+// Reserved
+72,
+// Layer3
+144,
+// Layer2
+12 // Layer1
+],
+// Reserved
+[0,
+// Reserved
+0,
+// Layer3
+0,
+// Layer2
+0 // Layer1
+],
+// MPEG 2
+[0,
+// Reserved
+72,
+// Layer3
+144,
+// Layer2
+12 // Layer1
+],
+// MPEG 1
+[0,
+// Reserved
+144,
+// Layer3
+144,
+// Layer2
+12 // Layer1
+]];
+const BytesInSlot = [0,
+// Reserved
+1,
+// Layer3
+1,
+// Layer2
+4 // Layer1
+];
+function appendFrame$1(track, data, offset, pts, frameIndex) {
+  // Using http://www.datavoyage.com/mpgscript/mpeghdr.htm as a reference
+  if (offset + 24 > data.length) {
+    return;
+  }
+  const header = parseHeader(data, offset);
+  if (header && offset + header.frameLength <= data.length) {
+    const frameDuration = header.samplesPerFrame * 90000 / header.sampleRate;
+    const stamp = pts + frameIndex * frameDuration;
+    const sample = {
+      unit: data.subarray(offset, offset + header.frameLength),
+      pts: stamp,
+      dts: stamp
+    };
+    track.config = [];
+    track.channelCount = header.channelCount;
+    track.samplerate = header.sampleRate;
+    track.samples.push(sample);
+    return {
+      sample,
+      length: header.frameLength,
+      missing: 0
+    };
+  }
+}
+function parseHeader(data, offset) {
+  const m
