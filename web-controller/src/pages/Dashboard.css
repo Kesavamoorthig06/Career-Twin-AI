@@ -1,0 +1,110 @@
+.dashboard-page {
+  min-height: 100vh;
+  background: #0a0a0a;
+}
+
+.dashboard-main {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.dashboard-header {
+  text-align: center;
+  margin-bottom: 3rem;
+}
+
+.dashboard-greeting {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 300;
+  color: #e5e5e5;
+  letter-spacing: -0.02em;
+}
+
+.dashboard-username {
+  color: #fff;
+  font-weight: 500;
+}
+
+.dashboard-subtitle {
+  margin: 0.5rem 0 0;
+  color: #555;
+  font-size: 0.9rem;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 1.25rem;
+}
+
+.feature-card {
+  display: flex;
+  flex-direction: column;
+  padding: 2rem;
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  background: #111;
+  text-decoration: none;
+  color: #ccc;
+  transition: border-color 0.15s, background 0.15s;
+  cursor: pointer;
+}
+
+.feature-card:hover {
+  border-color: #333;
+  background: #151515;
+}
+
+.feature-icon {
+  margin-bottom: 1rem;
+  color: #fff;
+}
+
+.feature-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.2rem;
+  font-weight: 500;
+  color: #e5e5e5;
+}
+
+.feature-desc {
+  margin: 0 0 1rem;
+  color: #777;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  flex: 1;
+}
+
+.feature-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
+
+.feature-tag {
+  padding: 0.2rem 0.5rem;
+  border-radius: 3px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  border: 1px solid #222;
+  background: #0e0e0e;
+  color: #888;
+}
+
+.feature-cta {
+  color: #fff;
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 860px) {
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+  .dashboard-greeting {
+    font-size: 1.25rem;
+  }
+}

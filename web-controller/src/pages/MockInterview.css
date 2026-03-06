@@ -1,0 +1,621 @@
+/* ══════════════════════════════════════════════════════════════════════════════
+   Mock Interview — Minimal B&W Professional
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+.mi-page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #0a0a0a;
+  color: #e5e5e5;
+  overflow: hidden;
+}
+
+/* ── Two-column layout ───────────────────────────────────────────────────────── */
+.mi-main {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+}
+
+.mi-main.mi-setup {
+  grid-template-columns: 1fr 1fr;
+  max-width: 1100px;
+  margin: 0 auto;
+  width: 100%;
+  padding: 2rem;
+  align-items: center;
+  gap: 3rem;
+  overflow-y: auto;
+}
+
+.mi-main.mi-interview {
+  grid-template-columns: 40% 1fr;
+}
+
+/* ── LEFT PANEL ──────────────────────────────────────────────────────────────── */
+.mi-left-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  min-height: 0;
+}
+
+.mi-interview .mi-left-panel {
+  align-items: stretch;
+  background: #0e0e0e;
+  border-right: 1px solid #1a1a1a;
+  height: 100%;
+}
+
+/* ── Avatar canvas ───────────────────────────────────────────────────────────── */
+.mi-avatar-canvas {
+  position: relative;
+  overflow: hidden;
+}
+
+.mi-setup .mi-avatar-canvas {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  max-height: 520px;
+  border-radius: 12px;
+  background: #111;
+  border: 1px solid #222;
+}
+
+.mi-interview .mi-avatar-canvas {
+  flex: 1;
+  min-height: 0;
+}
+
+.mi-avatar-canvas canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.mi-avatar-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #666;
+  font-size: 13px;
+}
+
+.mi-spinner {
+  width: 32px;
+  height: 32px;
+  border: 2px solid #222;
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: mi-spin 0.7s linear infinite;
+}
+
+@keyframes mi-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Setup right column ──────────────────────────────────────────────────────── */
+.mi-setup-right {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.mi-header { margin-bottom: 0.25rem; }
+
+.mi-kicker {
+  margin: 0;
+  color: #666;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.mi-header h1 {
+  margin: 6px 0 10px;
+  font-size: 1.75rem;
+  line-height: 1.2;
+  color: #fff;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+}
+
+.mi-subtitle {
+  margin: 0;
+  color: #777;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.mi-setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mi-label {
+  display: block;
+  margin-top: 12px;
+  margin-bottom: 4px;
+  font-weight: 500;
+  color: #999;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mi-file-input,
+.mi-textarea,
+.mi-select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid #222;
+  border-radius: 6px;
+  font-size: 14px;
+  background: #111;
+  color: #e5e5e5;
+  box-sizing: border-box;
+  transition: border-color 0.2s;
+  font-family: inherit;
+}
+
+.mi-textarea:focus,
+.mi-select:focus {
+  outline: none;
+  border-color: #555;
+}
+
+.mi-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border: none;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s;
+  font-family: inherit;
+}
+
+.mi-btn-primary {
+  background: #fff;
+  color: #000;
+}
+
+.mi-btn-primary:hover:not(:disabled) {
+  background: #e5e5e5;
+}
+
+.mi-btn-primary:disabled {
+  background: #333;
+  color: #666;
+  cursor: not-allowed;
+}
+
+.mi-btn-lg {
+  margin-top: 16px;
+  padding: 13px 24px;
+  font-size: 14px;
+}
+
+/* ── Interview left panel info ───────────────────────────────────────────────── */
+.mi-interviewer-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+}
+
+.mi-interviewer-badge {
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #1a1a1a;
+  color: #aaa;
+  border: 1px solid #222;
+}
+
+.mi-stage-badge {
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background: #1a1a1a;
+  color: #888;
+  border: 1px solid #222;
+}
+
+.mi-progress-bar {
+  height: 2px;
+  background: #1a1a1a;
+  margin: 0 16px;
+}
+
+.mi-progress-fill {
+  height: 100%;
+  background: #fff;
+  transition: width 0.5s ease;
+}
+
+.mi-progress-label {
+  text-align: center;
+  font-size: 10px;
+  color: #555;
+  padding: 4px 0 6px;
+  letter-spacing: 0.04em;
+}
+
+.mi-compact-stats {
+  display: flex;
+  gap: 1px;
+  background: #0e0e0e;
+  border-top: 1px solid #1a1a1a;
+}
+
+.mi-mini-stat {
+  flex: 1;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mi-mini-label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #555;
+  font-weight: 600;
+}
+
+.mi-mini-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ccc;
+}
+
+.mi-mini-sub {
+  display: block;
+  font-size: 10px;
+  font-weight: 400;
+  color: #555;
+}
+
+/* ── Q&A Panel (right side) ──────────────────────────────────────────────────── */
+.mi-qa-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.mi-question-card {
+  background: #111;
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  padding: 16px;
+  transition: border-color 0.3s;
+}
+
+.mi-question-card.mi-speaking {
+  border-color: #333;
+}
+
+.mi-q-header,
+.mi-a-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.mi-q-icon,
+.mi-a-icon {
+  color: #666;
+  flex-shrink: 0;
+}
+
+.mi-q-title,
+.mi-a-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #666;
+  flex: 1;
+}
+
+.mi-replay-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid #222;
+  background: #111;
+  color: #888;
+  cursor: pointer;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.2s;
+}
+
+.mi-replay-btn:hover:not(:disabled) {
+  background: #1a1a1a;
+}
+
+.mi-replay-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.mi-question-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #ddd;
+}
+
+.mi-answer-card {
+  background: #111;
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.mi-recording-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: mi-pulse-dot 1s infinite;
+}
+
+@keyframes mi-pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.mi-answer-box {
+  min-height: 72px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 6px;
+  background: #0e0e0e;
+  border: 1px solid #1a1a1a;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #ccc;
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+  outline: none;
+}
+.mi-answer-box:focus {
+  border-color: #333;
+}
+.mi-answer-box[readonly] {
+  cursor: default;
+  border-color: #2a2a2a;
+}
+
+.mi-answer-box::placeholder {
+  color: #444;
+  font-style: italic;
+}
+
+.mi-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.mi-ctrl-btn {
+  padding: 11px 16px;
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+  font-family: inherit;
+}
+
+.mi-ctrl-mic {
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  color: #ccc;
+}
+
+.mi-ctrl-mic:hover:not(:disabled) {
+  background: #222;
+}
+
+.mi-ctrl-stop {
+  background: #1a0a0a;
+  border: 1px solid #3a1a1a;
+  color: #f87171;
+  animation: mi-rec-pulse 1.2s infinite;
+}
+
+@keyframes mi-rec-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.2); }
+  50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+}
+
+.mi-ctrl-submit {
+  background: #fff;
+  color: #000;
+}
+
+.mi-ctrl-submit:hover:not(:disabled) {
+  background: #e5e5e5;
+}
+
+.mi-ctrl-submit:disabled,
+.mi-ctrl-mic:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+/* ── ATS Keywords (collapsible) ──────────────────────────────────────────────── */
+.mi-ats-details {
+  background: #111;
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.mi-ats-details summary {
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #888;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mi-ats-details[open] summary {
+  border-bottom: 1px solid #1a1a1a;
+}
+
+.mi-ats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.mi-kw-title {
+  margin: 0 0 4px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #555;
+  font-weight: 600;
+}
+
+.mi-kw-list {
+  font-size: 12px;
+  color: #999;
+  line-height: 1.5;
+}
+
+/* ── Timeline (vertical) ─────────────────────────────────────────────────────── */
+.mi-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 4px 0;
+}
+
+.mi-tl-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  position: relative;
+}
+
+.mi-tl-step::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #1a1a1a;
+}
+
+.mi-tl-step:first-child::before { top: 50%; }
+.mi-tl-step:last-child::before { bottom: 50%; }
+
+.mi-tl-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #111;
+  border: 1.5px solid #333;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+  transition: all 0.3s;
+}
+
+.mi-tl-step.mi-tl-done .mi-tl-dot {
+  background: #fff;
+  border-color: #fff;
+}
+
+.mi-tl-step.mi-tl-active .mi-tl-dot {
+  background: #999;
+  border-color: #999;
+}
+
+.mi-tl-label {
+  font-size: 11px;
+  color: #444;
+  font-weight: 500;
+  transition: color 0.3s;
+}
+
+.mi-tl-step.mi-tl-done .mi-tl-label {
+  color: #888;
+}
+
+.mi-tl-step.mi-tl-active .mi-tl-label {
+  color: #e5e5e5;
+  font-weight: 600;
+}
+
+/* ── Responsive ──────────────────────────────────────────────────────────────── */
+@media (max-width: 860px) {
+  .mi-page {
+    height: auto;
+    min-height: 100vh;
+    overflow: auto;
+  }
+  .mi-main.mi-setup {
+    grid-template-columns: 1fr;
+    padding: 1rem;
+  }
+  .mi-setup .mi-avatar-canvas {
+    max-height: 300px;
+    aspect-ratio: 4 / 3;
+  }
+  .mi-main.mi-interview {
+    grid-template-columns: 1fr;
+  }
+  .mi-interview .mi-left-panel {
+    height: 45vh;
+    min-height: 280px;
+  }
+  .mi-qa-panel {
+    overflow-y: visible;
+    padding: 16px;
+  }
+  .mi-controls {
+    grid-template-columns: 1fr;
+  }
+  .mi-ats-grid {
+    grid-template-columns: 1fr;
+  }
+  .mi-header h1 { font-size: 1.4rem; }
+}

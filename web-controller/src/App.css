@@ -16,6 +16,11 @@
   display: flex;
 }
 
+/* Prevent body scroll when the fixed tutor layout is active */
+body:has(#app-container) {
+  overflow: hidden;
+}
+
 /* ── Avatar panel (left) ─────────────────────────────────────────────────── */
 
 #avatar-panel {

@@ -1,0 +1,270 @@
+/* ── Interview Report – B&W minimal ── */
+
+.ir-page {
+  min-height: 100vh;
+  background: #0a0a0a;
+  color: #e5e5e5;
+}
+
+.ir-container {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+}
+
+.ir-loading,
+.ir-error {
+  text-align: center;
+  margin-top: 4rem;
+  font-size: 1.1rem;
+  color: #666;
+}
+
+.ir-header {
+  margin-bottom: 1.5rem;
+}
+
+.ir-kicker {
+  margin: 0;
+  color: #888;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ir-header h1 {
+  margin: 6px 0 6px;
+  font-size: 2rem;
+  line-height: 1.2;
+  font-weight: 300;
+  color: #fff;
+}
+
+.ir-domain {
+  margin: 0;
+  color: #888;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* ── Score cards ── */
+.ir-scores {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 1.25rem;
+}
+
+.ir-score-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 10px;
+  border-radius: 8px;
+  background: #111;
+  border: 1px solid #1a1a1a;
+}
+
+.ir-score-wide {
+  grid-column: span 3;
+}
+
+.ir-score-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #666;
+  font-weight: 700;
+}
+
+.ir-score-value {
+  font-size: 22px;
+  font-weight: 800;
+  color: #fff;
+}
+
+/* ── Generic card ── */
+.ir-card {
+  background: #111;
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 1rem;
+}
+
+.ir-card h2 {
+  margin: 0 0 12px;
+  font-size: 17px;
+  color: #fff;
+}
+
+/* ── Keywords ── */
+.ir-kw-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.ir-kw-title {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0 0 8px;
+}
+
+.ir-kw-match { color: #ccc; }
+.ir-kw-miss  { color: #666; }
+
+.ir-kw-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ir-kw-list li {
+  padding: 4px 10px;
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid #222;
+  background: #0e0e0e;
+  color: #ccc;
+}
+
+/* ── Summary ── */
+.ir-summary {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #aaa;
+}
+
+/* ── Two-column layout ── */
+.ir-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+/* ── Bullet lists ── */
+.ir-bullet-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: #ccc;
+}
+
+.ir-strengths li::marker { color: #ccc; }
+.ir-weaks li::marker    { color: #666; }
+
+/* ── Recommendations ── */
+.ir-rec-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: #aaa;
+}
+
+/* ── Psychometric traits ── */
+.ir-trait-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.ir-trait {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #0e0e0e;
+  border: 1px solid #1a1a1a;
+}
+
+.ir-trait-name {
+  text-transform: capitalize;
+  font-size: 13px;
+  color: #888;
+}
+
+.ir-trait-val {
+  font-weight: 700;
+  font-size: 13px;
+  color: #fff;
+}
+
+/* ── Stage breakdown ── */
+.ir-stage-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ir-stage-row {
+  display: grid;
+  grid-template-columns: 200px 1fr 40px;
+  align-items: center;
+  gap: 10px;
+}
+
+.ir-stage-name {
+  font-size: 13px;
+  text-transform: capitalize;
+  color: #888;
+}
+
+.ir-stage-bar-bg {
+  height: 10px;
+  border-radius: 5px;
+  background: #1a1a1a;
+  overflow: hidden;
+}
+
+.ir-stage-bar {
+  height: 100%;
+  border-radius: 5px;
+  background: #fff;
+  transition: width 0.4s ease;
+}
+
+.ir-stage-score {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  text-align: right;
+}
+
+/* ── Actions ── */
+.ir-actions {
+  display: flex;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.ir-back {
+  color: #ccc;
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ir-back:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+
+@media (max-width: 860px) {
+  .ir-scores { grid-template-columns: 1fr 1fr; }
+  .ir-score-wide { grid-column: span 2; }
+  .ir-kw-grid { grid-template-columns: 1fr; }
+  .ir-two-col { grid-template-columns: 1fr; }
+  .ir-stage-row { grid-template-columns: 1fr; gap: 4px; }
+  .ir-header h1 { font-size: 1.5rem; }
+}
