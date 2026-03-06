@@ -8,6 +8,7 @@ import "./MockInterview.css";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare const SpeechSDK: any;
 
+// ── Stage labels ──────────────────────────────────────────────────────────────
 const STAGE_LABELS: Record<string, string> = {
   candidate_introduction: "Candidate Introduction",
   resume_project_discussion: "Resume & Project Discussion",
@@ -32,38 +33,33 @@ const INTERVIEW_FLOW = [
   "round_end",
 ];
 
-// ── Interviewer avatar ───────────────────────────────────────────────────────
+// ── Avaturn model ─────────────────────────────────────────────────────────────
 const INTERVIEWER_AVATAR = {
-  id: "avaturn", label: "Avaturn", url: "/avatars/avaturn.glb", body: "F" as const,
+  url: "/avatars/avaturn.glb",
+  body: "F" as const,
 };
 
-// ── Azure viseme ID → TalkingHead viseme name ───────────────────────────────
+// ── Azure viseme ID → TalkingHead viseme name ─────────────────────────────────
 const VISEME_MAP = [
-  /* 0  */ "sil",   /* 1  */ "aa",  /* 2  */ "aa",  /* 3  */ "O",
-  /* 4  */ "E",    /* 5  */ "RR",  /* 6  */ "I",   /* 7  */ "U",
-  /* 8  */ "O",    /* 9  */ "O",   /* 10 */ "O",   /* 11 */ "I",
-  /* 12 */ "kk",   /* 13 */ "RR",  /* 14 */ "nn",  /* 15 */ "SS",
-  /* 16 */ "CH",   /* 17 */ "TH",  /* 18 */ "FF",  /* 19 */ "DD",
-  /* 20 */ "kk",   /* 21 */ "PP",
+  "sil", "aa", "aa", "O", "E", "RR", "I", "U",
+  "O", "O", "O", "I", "kk", "RR", "nn", "SS",
+  "CH", "TH", "FF", "DD", "kk", "PP",
 ];
 
-// ── STT language mapping ─────────────────────────────────────────────────────
-const STT_LANG: Record<string, string> = {
-  "en-IN": "en-IN",
-  "hi-IN": "hi-IN",
-  "ta-IN": "ta-IN",
-  "te-IN": "te-IN",
+// ── Azure TTS voices ──────────────────────────────────────────────────────────
+interface LangVoice {
+  lang: string;
+  voice: string;
+  supportsStyles: boolean;
+}
+const LANG_VOICES: Record<string, LangVoice> = {
+  "en-IN": { lang: "en-IN", voice: "en-IN-NeerjaNeural", supportsStyles: true },
+  "hi-IN": { lang: "hi-IN", voice: "hi-IN-SwaraNeural", supportsStyles: false },
+  "ta-IN": { lang: "ta-IN", voice: "ta-IN-PallaviNeural", supportsStyles: false },
+  "te-IN": { lang: "te-IN", voice: "te-IN-ShrutiNeural", supportsStyles: false },
 };
 
-// ── Azure TTS voices per language ────────────────────────────────────────────
-const LANG_VOICES: Record<string, { lang: string; voice: string }> = {
-  "en-IN": { lang: "en-IN", voice: "en-IN-NeerjaNeural" },
-  "hi-IN": { lang: "hi-IN", voice: "hi-IN-SwaraNeural" },
-  "ta-IN": { lang: "ta-IN", voice: "ta-IN-PallaviNeural" },
-  "te-IN": { lang: "te-IN", voice: "te-IN-ShrutiNeural" },
-};
-
-// ── TTS synthesizer management ───────────────────────────────────────────────
+// ── TTS token cache ───────────────────────────────────────────────────────────
 let cachedToken: string | null = null;
 let tokenExpiry = 0;
 
@@ -82,6 +78,53 @@ async function getAuthToken(): Promise<{ token: string; region: string }> {
   return data;
 }
 
+// ── Cached synthesizer (reuse across calls, matches RagTutor) ─────────────────
+let cachedSynthesizer: InstanceType<typeof SpeechSDK.SpeechSynthesizer> | null = null;
+let synthToken: string | null = null;
+
+async function getSynthesizer() {
+  const { token, region } = await getAuthToken();
+  if (cachedSynthesizer && synthToken === token) return cachedSynthesizer;
+  if (cachedSynthesizer) {
+    try { cachedSynthesizer.close(); } catch { /* ignore */ }
+  }
+  const config = SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
+  config.speechSynthesisOutputFormat =
+    SpeechSDK.SpeechSynthesisOutputFormat.Raw48Khz16BitMonoPcm;
+  cachedSynthesizer = new SpeechSDK.SpeechSynthesizer(config, null);
+  synthToken = token;
+  return cachedSynthesizer!;
+}
+
+function cancelSpeech() {
+  if (cachedSynthesizer) {
+    try { cachedSynthesizer.close(); } catch { /* already disposed */ }
+    cachedSynthesizer = null;
+    synthToken = null;
+  }
+}
+
+// ── Emotion → voice style (Azure SSML) ────────────────────────────────────────
+type Emotion = "neutral" | "happy" | "angry" | "sad" | "fear" | "love" | "disgust";
+
+interface VoiceStyle {
+  style: string | null;
+  degree?: number;
+  pitchHz?: number;
+  ratePct?: number;
+  volume?: string;
+}
+
+const EMOTION_TO_VOICE: Record<Emotion, VoiceStyle> = {
+  neutral: { style: null },
+  happy:   { style: "excited",  degree: 2, pitchHz: 50,  ratePct: 20,  volume: "loud" },
+  angry:   { style: "angry",    degree: 2, pitchHz: -30, ratePct: 25,  volume: "x-loud" },
+  sad:     { style: "sad",      degree: 2, pitchHz: -40, ratePct: -30, volume: "x-soft" },
+  fear:    { style: "hopeful",  degree: 2, pitchHz: 60,  ratePct: 35,  volume: "loud" },
+  love:    { style: "friendly", degree: 2, pitchHz: -15, ratePct: -25, volume: "soft" },
+  disgust: { style: "angry",    degree: 1, pitchHz: -50, ratePct: -20, volume: "medium" },
+};
+
 function getAtsLabel(score: number) {
   if (score >= 80) return "Highly Relevant";
   if (score >= 60) return "Moderately Relevant";
@@ -89,19 +132,27 @@ function getAtsLabel(score: number) {
   return "Low Relevance";
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
 export default function MockInterview() {
   const navigate = useNavigate();
   const resumeRef = useRef<HTMLInputElement>(null);
   const avatarRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<TalkingHead | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const recordingRef = useRef(false);
+  const lastSpeechRef = useRef<{
+    audio: ArrayBuffer;
+    visemes: string[]; vtimes: number[]; vdurations: number[];
+    words: string[]; wtimes: number[]; wdurations: number[];
+    emotion: string;
+  } | null>(null);
 
   // ── Setup state ──
   const [jd, setJd] = useState("");
   const [language, setLanguage] = useState("en-IN");
   const [starting, setStarting] = useState(false);
-  const [selectedAvatar] = useState(INTERVIEWER_AVATAR);
 
-  // ── Avatar loading state ──
+  // ── Avatar loading ──
   const [avatarLoading, setAvatarLoading] = useState(true);
   const [avatarProgress, setAvatarProgress] = useState(0);
   const [avatarReady, setAvatarReady] = useState(false);
@@ -110,70 +161,18 @@ export default function MockInterview() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
-  const [answerSource, setAnswerSource] = useState<"none" | "voice">("none");
   const [submitting, setSubmitting] = useState(false);
   const [recording, setRecording] = useState(false);
   const [speaking, setSpeaking] = useState(false);
 
   const [atsScore, setAtsScore] = useState<number | null>(null);
   const [atsRelevance, setAtsRelevance] = useState("-");
-  const [matchedKw, setMatchedKw] = useState("-");
-  const [missingKw, setMissingKw] = useState("-");
   const [domain, setDomain] = useState("-");
   const [stage, setStage] = useState("-");
 
-  const recognitionRef = useRef<any>(null);
-  const synthGenRef = useRef(0);
+  const interviewStarted = !!sessionId;
 
-  // ── Session persistence helpers ────────────────────────────────────────────
-  const SESSION_KEY = "mi_active_session";
-
-  const persistSession = useCallback(
-    (sid: string, data: Record<string, unknown>) => {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ sessionId: sid, ...data }));
-    },
-    []
-  );
-
-  // Restore session from sessionStorage on mount (handles page reload)
-  useEffect(() => {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    if (!raw) return;
-    try {
-      const saved = JSON.parse(raw);
-      if (!saved.sessionId) return;
-      // Re-fetch live state from backend to confirm session still exists
-      api.getSessionState(saved.sessionId)
-        .then((data) => {
-          setSessionId(data.session_id);
-          setQuestion(data.current_question || "");
-          setStage(STAGE_LABELS[data.stage] || data.stage);
-          setAtsScore(data.ats_score);
-          setAtsRelevance(getAtsLabel(data.ats_score));
-          setMatchedKw((data.matched_keywords || []).slice(0, 20).join(", ") || "-");
-          setMissingKw((data.missing_keywords || []).slice(0, 20).join(", ") || "-");
-          setDomain(data.domain);
-        })
-        .catch(() => {
-          // Session expired or not found — clear storage
-          sessionStorage.removeItem(SESSION_KEY);
-        });
-    } catch {
-      sessionStorage.removeItem(SESSION_KEY);
-    }
-  }, []);
-
-  // Warn before unload during active interview
-  useEffect(() => {
-    if (!sessionId) return;
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [sessionId]);
-
-  // ── Initialize TalkingHead avatar ──────────────────────────────────────────
+  // ── Initialize TalkingHead avatar ───────────────────────────────────────────
   useEffect(() => {
     if (!avatarRef.current || headRef.current) return;
 
@@ -181,7 +180,7 @@ export default function MockInterview() {
       lipsyncModules: ["en"],
       cameraView: "upper",
       cameraRotateEnable: true,
-      cameraPanEnable: false,
+      cameraPanEnable: true,
       cameraZoomEnable: true,
     });
     headRef.current = head;
@@ -190,8 +189,8 @@ export default function MockInterview() {
       try {
         await head.showAvatar(
           {
-            url: selectedAvatar.url,
-            body: selectedAvatar.body,
+            url: INTERVIEWER_AVATAR.url,
+            body: INTERVIEWER_AVATAR.body,
             avatarMood: "neutral",
             lipsyncLang: "en",
           },
@@ -211,532 +210,630 @@ export default function MockInterview() {
       }
     })();
 
-    return () => { head.stop(); };
+    return () => {
+      cancelSpeech();
+      if (head.isStreaming) head.streamInterrupt();
+      head.stop();
+      if (recognitionRef.current) {
+        recordingRef.current = false;
+        try { recognitionRef.current.stop(); } catch { /* ignore */ }
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Pre-warm TTS token on mount
-  useEffect(() => { getAuthToken().catch(() => {}); }, []);
+  // ── Emotion detection (returns typed Emotion) ────────────────────────────────
+  function detectEmotion(text: string): Emotion {
+    if (/\b(happy|great|wonderful|awesome|fantastic|amazing|excited|yay|joy|love it|brilliant|good news|congrat|thank|welcome|cheers|delighted|pleased)\b|[😀😃😄😁😆😂🤣😊😍🥰🎉👏💪✨🌟❤️]/i.test(text)) return "happy";
+    if (/\b(angry|furious|mad|hate|damn|hell|stupid|idiot|shut up|pissed|rage|annoyed|irritated|outraged|disgusted|terrible|worst)\b|[😡🤬😠💢👊]/i.test(text)) return "angry";
+    if (/\b(sad|sorry|unfortunately|miss you|cry|crying|tears|depressed|heartbroken|lonely|grief|mourn|lost|regret|apolog|forgive|painful|hurt)\b|[😢😭😞😔💔😿]/i.test(text)) return "sad";
+    if (/\b(scared|afraid|fear|terrified|horror|panic|anxious|worried|nervous|dread|frighten|creepy|spooky|danger|threat|alarm)\b|[😨😱😰🫣😬]/i.test(text)) return "fear";
+    if (/\b(love|darling|sweetheart|babe|honey|kiss|hug|romance|adore|cherish|forever|beautiful|gorgeous|handsome|my heart)\b|[❤️💕💖💗💘😘🥰😍💑💏]/i.test(text)) return "love";
+    if (/\b(gross|disgusting|eww|yuck|nasty|vile|repulsive|revolting|sick|vomit|nausea|abhor|detest|loathe)\b|[🤢🤮😖💩]/i.test(text)) return "disgust";
+    return "neutral";
+  }
 
-  // Track active synthesizer so we can cancel it
-  const activeSynthRef = useRef<any>(null);
+  // ── Sentence splitting ──────────────────────────────────────────────────────
+  interface Sentence {
+    text: string;
+    emotion: Emotion;
+    langKey: string;
+    paragraphBreak: boolean;
+  }
 
-  // ── Speak question with 3D avatar + Azure TTS ─────────────────────────────
-  const speakWithAvatar = useCallback(async (text: string) => {
-    const head = headRef.current;
-    if (!head || !text) return;
-
-    // Cancel any in-progress speech / streaming
-    if (activeSynthRef.current) {
-      try { activeSynthRef.current.close(); } catch {}
-      activeSynthRef.current = null;
+  function splitIntoSentences(input: string): Sentence[] {
+    const raw = input.match(/[^.!?\n]+[.!?\n]*/g) || [input];
+    const sentences: Sentence[] = [];
+    let prevEndedWithNewline = false;
+    for (const s of raw) {
+      const trimmed = s.trim();
+      if (!trimmed) { prevEndedWithNewline = true; continue; }
+      sentences.push({
+        text: trimmed,
+        emotion: detectEmotion(trimmed),
+        langKey: language,
+        paragraphBreak: prevEndedWithNewline,
+      });
+      prevEndedWithNewline = /\n\s*$/.test(s);
     }
-    head.stopSpeaking();
+    return sentences.length
+      ? sentences
+      : [{ text: input.trim(), emotion: "neutral" as Emotion, langKey: language, paragraphBreak: false }];
+  }
+
+  // ── Build SSML with prosody + express-as (matching RagTutor) ────────────────
+  function buildFullSsml(sentences: Sentence[]): string {
+    type LangGroup = { langKey: string; items: Sentence[] };
+    const groups: LangGroup[] = [];
+    for (const s of sentences) {
+      const last = groups[groups.length - 1];
+      if (last && last.langKey === s.langKey) {
+        last.items.push(s);
+      } else {
+        groups.push({ langKey: s.langKey, items: [s] });
+      }
+    }
+    const primaryLang = LANG_VOICES[sentences[0]?.langKey]?.lang ?? "en-IN";
+
+    let voiceBlocks = "";
+    for (const group of groups) {
+      const lv = LANG_VOICES[group.langKey] || LANG_VOICES["en-IN"];
+      let inner = "";
+      for (const s of group.items) {
+        const escaped = s.text
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        const vs = EMOTION_TO_VOICE[s.emotion];
+
+        // Prosody works with every voice
+        let content = escaped;
+        if (vs.pitchHz || vs.ratePct || vs.volume) {
+          const pitchAttr = vs.pitchHz
+            ? ` pitch="${vs.pitchHz > 0 ? "+" : ""}${vs.pitchHz}Hz"`
+            : "";
+          const rateAttr = vs.ratePct
+            ? ` rate="${vs.ratePct > 0 ? "+" : ""}${vs.ratePct}%"`
+            : "";
+          const volAttr = vs.volume ? ` volume="${vs.volume}"` : "";
+          content = `<prosody${pitchAttr}${rateAttr}${volAttr}>${escaped}</prosody>`;
+        }
+
+        // Paragraph break
+        if (s.paragraphBreak) {
+          inner += `<break time="600ms"/> `;
+        }
+
+        // express-as only for voices that support it
+        if (vs.style && lv.supportsStyles) {
+          const deg = vs.degree ?? 1;
+          inner += `<mstts:express-as style="${vs.style}" styledegree="${deg}">${content}</mstts:express-as> `;
+        } else {
+          inner += `${content} `;
+        }
+      }
+      voiceBlocks += `<voice name="${lv.voice}"><mstts:viseme type="FacialExpression"/>${inner.trim()}</voice>`;
+    }
+
+    return [
+      `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis"`,
+      ` xmlns:mstts="http://www.w3.org/2001/mstts" xml:lang="${primaryLang}">`,
+      voiceBlocks,
+      `</speak>`,
+    ].join("");
+  }
+
+  // ── Avatar speech with lip-sync (RagTutor pattern: await + cached synth) ───
+  const speakWithAvatar = useCallback(
+    async (text: string) => {
+      const head = headRef.current;
+      if (!head || !text.trim()) return;
+
+      // Interrupt any running speech
+      if (head.isStreaming) {
+        cancelSpeech();
+        head.streamInterrupt();
+      }
+
+      const sentences = splitIntoSentences(text);
+      const dominantEmotion = sentences[0]?.emotion ?? "neutral";
+      setSpeaking(true);
+
+      try {
+        const ssml = buildFullSsml(sentences);
+        const synthesizer = await getSynthesizer();
+
+        // Viseme buffers
+        const visemeBuf = { visemes: [] as string[], vtimes: [] as number[], vdurations: [] as number[] };
+        let prevViseme: { viseme: string; vtime: number } | null = null;
+
+        // Word buffers
+        const wordBuf = { words: [] as string[], wtimes: [] as number[], wdurations: [] as number[] };
+        let prevWord: { text: string; wtime: number } | null = null;
+
+        // ── Phase 1: Synthesize everything first (buffer-then-play) ──────────
+        // Collect ALL audio, visemes, and word boundaries before playback
+        // so nothing is lost while AudioWorklet initializes.
+        const audioChunks: ArrayBuffer[] = [];
+
+        synthesizer.visemeReceived = (
+          _s: unknown,
+          e: { visemeId?: number; audioOffset?: number }
+        ) => {
+          if (e.visemeId == null || e.audioOffset == null) return;
+          const vtime = e.audioOffset / 10000;
+          const viseme = VISEME_MAP[e.visemeId] ?? "sil";
+          if (prevViseme) {
+            let vduration = vtime - prevViseme.vtime;
+            if (vduration < 20) vduration = 20;
+            visemeBuf.visemes.push(prevViseme.viseme);
+            visemeBuf.vtimes.push(prevViseme.vtime);
+            visemeBuf.vdurations.push(vduration);
+          }
+          prevViseme = { viseme, vtime };
+        };
+
+        synthesizer.wordBoundary = (
+          _s: unknown,
+          e: { textOffset?: number; wordLength?: number; audioOffset?: number; text?: string; boundaryType?: number }
+        ) => {
+          try {
+            if (e.audioOffset == null) return;
+            if (e.boundaryType != null && e.boundaryType !== 0) return;
+            const wText = e.text ?? "";
+            if (!/\w/.test(wText)) return;
+            const wtime = e.audioOffset / 10000;
+
+            if (prevWord) {
+              let wduration = wtime - prevWord.wtime;
+              if (wduration < 50) wduration = 50;
+              wordBuf.words.push(prevWord.text);
+              wordBuf.wtimes.push(prevWord.wtime);
+              wordBuf.wdurations.push(wduration);
+            }
+            prevWord = { text: wText, wtime };
+          } catch { /* don't let word tracking break speech */ }
+        };
+
+        synthesizer.synthesizing = (
+          _s: unknown,
+          e: { result: { audioData: ArrayBuffer } }
+        ) => {
+          audioChunks.push(e.result.audioData);
+        };
+
+        // Await FULL synthesis completion
+        await new Promise<void>((resolve, reject) => {
+          synthesizer.speakSsmlAsync(
+            ssml,
+            (result: { reason: number }) => {
+              if (result.reason === SpeechSDK.ResultReason.SynthesizingAudioCompleted) {
+                // Flush final viseme
+                if (prevViseme) {
+                  visemeBuf.visemes.push(prevViseme.viseme);
+                  visemeBuf.vtimes.push(prevViseme.vtime);
+                  visemeBuf.vdurations.push(100);
+                }
+                // Flush final word
+                if (prevWord) {
+                  wordBuf.words.push(prevWord.text);
+                  wordBuf.wtimes.push(prevWord.wtime);
+                  wordBuf.wdurations.push(200);
+                }
+                resolve();
+              } else {
+                reject(new Error(`Speech synthesis failed: reason ${result.reason}`));
+              }
+            },
+            (error: string) => {
+              reject(new Error(`Speech synthesis error: ${error}`));
+            }
+          );
+        });
+
+        // ── Phase 2: Start streaming session & send all data at once ──────────
+        await head.streamStart(
+          { sampleRate: 48000, mood: dominantEmotion, waitForAudioChunks: true },
+          () => { /* onAudioStart — playback has begun */ },
+          () => {
+            setSpeaking(false);
+            head.setMood("neutral");
+          },
+          null
+        );
+
+        // Merge all audio chunks into a single ArrayBuffer
+        const totalBytes = audioChunks.reduce((sum, c) => sum + c.byteLength, 0);
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of audioChunks) {
+          merged.set(new Uint8Array(chunk), offset);
+          offset += chunk.byteLength;
+        }
+
+        // Send merged audio + all visemes + all words in one batch
+        const payload = {
+          audio: merged.buffer,
+          visemes: visemeBuf.visemes,
+          vtimes: visemeBuf.vtimes,
+          vdurations: visemeBuf.vdurations,
+          words: wordBuf.words,
+          wtimes: wordBuf.wtimes,
+          wdurations: wordBuf.wdurations,
+        };
+        head.streamAudio(payload);
+        head.streamNotifyEnd();
+
+        // Cache for replay
+        lastSpeechRef.current = {
+          audio: merged.buffer,
+          visemes: visemeBuf.visemes,
+          vtimes: visemeBuf.vtimes,
+          vdurations: visemeBuf.vdurations,
+          words: wordBuf.words,
+          wtimes: wordBuf.wtimes,
+          wdurations: wordBuf.wdurations,
+          emotion: dominantEmotion,
+        };
+      } catch (err) {
+        console.error("[TTS] speech error:", err);
+        setSpeaking(false);
+      }
+    },
+    [language]
+  );
+
+  // ── Replay cached speech without re-synthesizing ───────────────────────────
+  const replayLastSpeech = useCallback(async () => {
+    const head = headRef.current;
+    const cached = lastSpeechRef.current;
+    if (!head || !cached) {
+      // Fallback: re-synthesize if nothing cached
+      if (question) await speakWithAvatar(question);
+      return;
+    }
+
     if (head.isStreaming) {
+      cancelSpeech();
       head.streamInterrupt();
     }
 
-    // Generation ID — ignore callbacks from stale synthesizers
-    const gen = ++synthGenRef.current;
     setSpeaking(true);
-
-    const lv = LANG_VOICES[language] || LANG_VOICES["en-IN"];
-    const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const ssml = [
-      `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis"`,
-      ` xml:lang="${lv.lang}">`,
-      `<voice name="${lv.voice}">`,
-      `<prosody rate="-5%">${escaped}</prosody>`,
-      `</voice></speak>`,
-    ].join("");
-
     try {
-      // Create a FRESH synthesizer every time to avoid stale event handler issues
-      const { token, region } = await getAuthToken();
-      if (gen !== synthGenRef.current) return; // cancelled while fetching token
-      const config = SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
-      config.speechSynthesisOutputFormat =
-        SpeechSDK.SpeechSynthesisOutputFormat.Raw48Khz16BitMonoPcm;
-      const synthesizer = new SpeechSDK.SpeechSynthesizer(config, null);
-      activeSynthRef.current = synthesizer;
-
-      // Viseme buffer — collect Azure visemes and flush with each audio chunk
-      const visemeBuf = { visemes: [] as string[], vtimes: [] as number[], vdurations: [] as number[] };
-      let prevViseme: { viseme: string; vtime: number } | null = null;
-
-      // Set up viseme handler BEFORE starting stream or synthesis
-      synthesizer.visemeReceived = (
-        _s: unknown,
-        e: { visemeId?: number; audioOffset?: number }
-      ) => {
-        if (gen !== synthGenRef.current) return;
-        if (e.visemeId == null || e.audioOffset == null) return;
-        const vtime = e.audioOffset / 10000; // 100-ns ticks → ms
-        const viseme = VISEME_MAP[e.visemeId] ?? "sil";
-        if (prevViseme) {
-          let vduration = vtime - prevViseme.vtime;
-          if (vduration < 20) vduration = 20;
-          visemeBuf.visemes.push(prevViseme.viseme);
-          visemeBuf.vtimes.push(prevViseme.vtime);
-          visemeBuf.vdurations.push(vduration);
-        }
-        prevViseme = { viseme, vtime };
-      };
-
-      // Set up audio chunk handler BEFORE starting synthesis
-      synthesizer.synthesizing = (
-        _s: unknown,
-        e: { result?: { audioData?: ArrayBuffer } }
-      ) => {
-        if (gen !== synthGenRef.current) return;
-        try {
-          if (e.result?.audioData?.byteLength) {
-            console.log("[TTS] audio chunk:", e.result.audioData.byteLength, "bytes, visemes queued:", visemeBuf.visemes.length);
-            head.streamAudio({
-              audio: e.result.audioData,
-              visemes: visemeBuf.visemes.splice(0),
-              vtimes: visemeBuf.vtimes.splice(0),
-              vdurations: visemeBuf.vdurations.splice(0),
-            });
-          }
-        } catch (err) {
-          console.error("[TTS] streamAudio error:", err);
-        }
-      };
-
-      // Now start the TalkingHead stream
       await head.streamStart(
-        { sampleRate: 48000, mood: "neutral", waitForAudioChunks: true },
-        () => { head.speakWithHands(0, 0.8); },
-        () => {
-          setSpeaking(false);
-          head.setMood("neutral");
-        },
+        { sampleRate: 48000, mood: cached.emotion, waitForAudioChunks: true },
+        () => {},
+        () => { setSpeaking(false); head.setMood("neutral"); },
         null
       );
-
-      if (gen !== synthGenRef.current) return; // cancelled during streamStart
-
-      // Safety timeout — if no audio arrives within 15s, abort
-      const ttsTimeout = setTimeout(() => {
-        if (gen !== synthGenRef.current) return;
-        console.warn("[TTS] Timeout — no audio after 15s, aborting");
-        try { synthesizer.close(); } catch {}
-        if (activeSynthRef.current === synthesizer) activeSynthRef.current = null;
-        if (head.isStreaming) head.streamInterrupt();
-        setSpeaking(false);
-      }, 15000);
-
-      // Now start synthesis — audio chunks will flow into streamAudio
-      synthesizer.speakSsmlAsync(
-        ssml,
-        () => {
-          clearTimeout(ttsTimeout);
-          if (gen !== synthGenRef.current) { try { synthesizer.close(); } catch {} return; }
-          console.log("[TTS] synthesis complete");
-          // Flush the last pending viseme
-          if (prevViseme) {
-            visemeBuf.visemes.push(prevViseme.viseme);
-            visemeBuf.vtimes.push(prevViseme.vtime);
-            visemeBuf.vdurations.push(100);
-            prevViseme = null;
-          }
-          if (visemeBuf.visemes.length) {
-            try {
-              head.streamAudio({
-                audio: new ArrayBuffer(0),
-                visemes: visemeBuf.visemes.splice(0),
-                vtimes: visemeBuf.vtimes.splice(0),
-                vdurations: visemeBuf.vdurations.splice(0),
-              });
-            } catch {}
-          }
-          head.streamNotifyEnd();
-          // Close this synthesizer — we'll create a new one next time
-          try { synthesizer.close(); } catch {}
-          if (activeSynthRef.current === synthesizer) activeSynthRef.current = null;
-        },
-        (err: unknown) => {
-          clearTimeout(ttsTimeout);
-          console.error("TTS error:", err);
-          if (head.isStreaming) head.streamInterrupt();
-          setSpeaking(false);
-          try { synthesizer.close(); } catch {}
-          if (activeSynthRef.current === synthesizer) activeSynthRef.current = null;
-        }
-      );
+      head.streamAudio({
+        audio: cached.audio,
+        visemes: cached.visemes,
+        vtimes: cached.vtimes,
+        vdurations: cached.vdurations,
+        words: cached.words,
+        wtimes: cached.wtimes,
+        wdurations: cached.wdurations,
+      });
+      head.streamNotifyEnd();
     } catch (err) {
-      console.error("speakWithAvatar error:", err);
+      console.error("[TTS] replay error:", err);
       setSpeaking(false);
     }
-  }, [language]);
+  }, [question, speakWithAvatar]);
 
-  // ── Start interview ───────────────────────────────────────────────────────
+  // ── Start interview ─────────────────────────────────────────────────────────
   const handleStart = useCallback(async () => {
-    const files = resumeRef.current?.files;
-    if (!files?.length || !jd.trim()) {
-      alert("Please upload resume and paste job description.");
+    const resumeFile = resumeRef.current?.files?.[0];
+    if (!resumeFile || !jd.trim()) {
+      alert("Please upload your resume and paste the job description.");
       return;
     }
+
     setStarting(true);
     try {
       const fd = new FormData();
-      fd.append("resume", files[0]);
+      fd.append("resume", resumeFile);
       fd.append("job_description", jd.trim());
       fd.append("language", language);
+
       const data = await api.startInterview(fd);
       setSessionId(data.session_id);
       setQuestion(data.current_question);
-      setStage(STAGE_LABELS[data.stage] || data.stage);
+      setStage(data.stage);
       setAtsScore(data.ats_score);
       setAtsRelevance(getAtsLabel(data.ats_score));
-      setMatchedKw((data.matched_keywords || []).slice(0, 20).join(", ") || "-");
-      setMissingKw((data.missing_keywords || []).slice(0, 20).join(", ") || "-");
       setDomain(data.domain);
-      persistSession(data.session_id, { stage: data.stage });
-      speakWithAvatar(data.current_question);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to start");
+      setAnswer("");
+
+      // Speak greeting then question (awaiting each avoids race conditions)
+      await speakWithAvatar("Welcome to your mock interview. Let's begin.");
+      await speakWithAvatar(data.current_question);
+    } catch (err: any) {
+      alert(err.message || "Failed to start interview.");
     } finally {
       setStarting(false);
     }
-  }, [jd, language, speakWithAvatar, persistSession]);
+  }, [jd, language, speakWithAvatar]);
 
-  // ── Submit answer ──────────────────────────────────────────────────────────
+  // ── Submit answer ───────────────────────────────────────────────────────────
   const handleSubmitAnswer = useCallback(async () => {
-    console.log("[SUBMIT] handleSubmitAnswer called, sessionId =", sessionId, ", answer length =", answer.length, ", answerSource =", answerSource);
-    if (!sessionId) { alert("Interview not started."); return; }
-    if (!answer.trim()) {
-      console.warn("[SUBMIT] Blocked — answer empty.");
-      alert("Please provide your answer before submitting.");
-      return;
-    }
+    if (!sessionId || !answer.trim()) return;
+
     setSubmitting(true);
     try {
       const data = await api.submitAnswer(sessionId, answer.trim());
-      if (data.stage === "complete" || data.stage === "round_end" || data.stage === "interview_evaluation" || data.final_report) {
-        setStage(STAGE_LABELS[data.stage] || "Round End");
+
+      if (
+        data.stage === "complete" ||
+        data.stage === "round_end" ||
+        data.stage === "interview_evaluation" ||
+        data.final_report
+      ) {
         setQuestion("Interview completed.");
-        sessionStorage.removeItem(SESSION_KEY);
+        setStage(data.stage);
         localStorage.setItem("latestInterviewReport", JSON.stringify(data.final_report || {}));
         localStorage.setItem("latestInterviewSessionId", sessionId);
         navigate(`/interview/report?session_id=${encodeURIComponent(sessionId)}`);
         return;
       }
-      setStage(STAGE_LABELS[data.stage] || data.stage);
+
       setQuestion(data.next_question);
+      setStage(data.stage);
       setAnswer("");
-      setAnswerSource("none");
-      persistSession(sessionId, { stage: data.stage });
-      speakWithAvatar(data.next_question);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to submit");
+      await speakWithAvatar(data.next_question);
+    } catch (err: any) {
+      alert(err.message || "Failed to submit answer.");
     } finally {
       setSubmitting(false);
     }
-  }, [sessionId, answer, answerSource, navigate, speakWithAvatar, persistSession]);
+  }, [sessionId, answer, navigate, speakWithAvatar]);
 
-  // ── Mic recording (Web Speech API) ─────────────────────────────────────────
-  const recordingRef = useRef(false);
+  // ── Voice recording (browser STT) ──────────────────────────────────────────
   const handleRecord = useCallback(() => {
-    console.log("[MIC] handleRecord called, recording =", recordingRef.current);
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      alert("Speech recognition not supported. Use Chrome or Edge.");
+      return;
+    }
 
-    if (recordingRef.current) {
-      console.log("[MIC] Stopping recognition...");
+    // Toggle off
+    if (recordingRef.current && recognitionRef.current) {
       recordingRef.current = false;
-      const rec = recognitionRef.current;
-      if (rec) { try { rec.abort(); } catch {} }
-      recognitionRef.current = null;
       setRecording(false);
+      try { recognitionRef.current.stop(); } catch { /* ignore */ }
       return;
     }
 
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    console.log("[MIC] SpeechRecognition API available:", !!SR);
-    if (!SR) {
-      alert("Speech recognition not supported in this browser. Please use Chrome or Edge.");
-      return;
-    }
-
-    setAnswer("");
-    setAnswerSource("none");
+    const rec = new SpeechRecognition();
+    rec.lang = language;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    recognitionRef.current = rec;
     recordingRef.current = true;
     setRecording(true);
 
-    let finalTranscript = "";
+    // Removed unused transcript and lastFinal
 
-    function createAndStart() {
-      if (!recordingRef.current) return;
-
-      const rec = new SR();
-      const sttLang = STT_LANG[language] || "en-US";
-      rec.lang = sttLang;
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      recognitionRef.current = rec;
-      console.log("[MIC] Created SpeechRecognition, lang =", sttLang);
-
-      rec.onstart = () => {
-        console.log("[MIC] onstart — recognition service started");
-      };
-
-      rec.onaudiostart = () => console.log("[MIC] onaudiostart — mic capturing");
-      rec.onspeechstart = () => console.log("[MIC] onspeechstart — speech detected");
-      rec.onspeechend = () => console.log("[MIC] onspeechend — speech stopped");
-
-      rec.onresult = (e: any) => {
-        let interim = "";
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const t = e.results[i][0].transcript;
-          if (e.results[i].isFinal) {
-            const trimmed = t.trim();
-            if (finalTranscript && trimmed && !finalTranscript.endsWith(" ")) {
-              finalTranscript += " ";
-            }
-            finalTranscript += trimmed;
-            console.log("[MIC] FINAL:", JSON.stringify(trimmed), "conf:", e.results[i][0].confidence);
-          } else {
-            interim += t;
-          }
-        }
-        const display = (finalTranscript + (interim ? " " + interim : "")).trim();
-        setAnswer(display);
-        if (display) setAnswerSource("voice");
-        console.log("[MIC] display:", JSON.stringify(display));
-      };
-
-      rec.onerror = (e: any) => {
-        console.error("[MIC] ERROR:", e.error, e.message);
-        if (e.error === "not-allowed") {
-          alert("Microphone access denied. Please allow mic in browser settings and reload.");
-          recordingRef.current = false;
-          setRecording(false);
-        } else if (e.error === "network") {
-          alert("Network error — Chrome's speech recognition requires internet connection.");
-          recordingRef.current = false;
-          setRecording(false);
-        } else if (e.error === "no-speech") {
-          // Chrome fires "no-speech" after ~5s silence — just ignore and let onend restart
-          console.log("[MIC] no-speech error — will auto-restart");
-        }
-      };
-
-      rec.onend = () => {
-        console.log("[MIC] onend — transcript so far:", JSON.stringify(finalTranscript));
-        if (recordingRef.current) {
-          // Chrome auto-stops after ~60s or silence — just restart
-          console.log("[MIC] Auto-restarting...");
-          setTimeout(() => createAndStart(), 100);
+    rec.onresult = (e: any) => {
+      let live = "";
+      let finalTranscript = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) {
+          finalTranscript = t;
         } else {
-          setRecording(false);
+          live += t;
         }
-      };
-
-      try {
-        rec.start();
-        console.log("[MIC] rec.start() called");
-      } catch (err) {
-        console.error("[MIC] rec.start() threw:", err);
-        alert("Could not start microphone. Check permissions.");
-        recordingRef.current = false;
-        setRecording(false);
       }
-    }
+      // Use only the latest final transcript for answer (for clarity and speed)
+      setAnswer((finalTranscript || live).trim());
+    };
 
-    createAndStart();
+    rec.onerror = (e: any) => {
+      console.warn("[MIC] error:", e.error);
+      if (e.error === "no-speech" && recordingRef.current) {
+        try { rec.stop(); } catch { /* ignore */ }
+        setTimeout(() => {
+          try { rec.start(); } catch { /* ignore */ }
+        }, 200);
+      }
+    };
+
+    rec.onend = () => {
+      if (recordingRef.current) {
+        try { rec.start(); } catch { /* ignore */ }
+      }
+    };
+
+    rec.start();
   }, [language]);
 
-  const interviewStarted = !!sessionId;
-  const currentStageIdx = INTERVIEW_FLOW.indexOf(
-    Object.entries(STAGE_LABELS).find(([, v]) => v === stage)?.[0] || ""
-  );
-  const stageProgress = currentStageIdx >= 0
-    ? Math.round(((currentStageIdx + 1) / INTERVIEW_FLOW.length) * 100)
-    : 0;
+  // ── Current stage index for flow indicator ──────────────────────────────────
+  const currentStageIndex = INTERVIEW_FLOW.indexOf(stage);
 
-  // ─────────────────────────────── RENDER ────────────────────────────────────
+  // ═══════════════════════════════════════════════════════════════════════════
   return (
     <div className="mi-page">
       <Navbar />
-
-      <main className={`mi-main ${interviewStarted ? "mi-interview" : "mi-setup"}`}>
-        {/* ── LEFT: persistent avatar column (never unmounts) ── */}
-        <section className="mi-left-panel">
-          <div className="mi-avatar-canvas" ref={avatarRef}>
+      <main className="mi-main">
+        {/* ── Left: Avatar ── */}
+        <section className="mi-avatar-panel">
+          <div className="mi-avatar-wrap" ref={avatarRef}>
             {avatarLoading && (
               <div className="mi-avatar-loading">
                 <div className="mi-spinner" />
-                <p>Loading interviewer… {avatarProgress}%</p>
+                <span>Loading avatar… {avatarProgress}%</span>
               </div>
             )}
           </div>
-
-
-
-          {/* Interview-only: badges, progress, stats */}
-          {interviewStarted && (
-            <>
-              <div className="mi-interviewer-info">
-                <span className="mi-interviewer-badge">
-                  {speaking ? "Speaking…" : "Interviewer"}
-                </span>
-                <span className="mi-stage-badge">{stage}</span>
-              </div>
-              <div className="mi-progress-bar">
-                <div className="mi-progress-fill" style={{ width: `${stageProgress}%` }} />
-              </div>
-              <div className="mi-progress-label">
-                Stage {currentStageIdx + 1} of {INTERVIEW_FLOW.length}
-              </div>
-              <div className="mi-compact-stats">
-                <div className="mi-mini-stat">
-                  <span className="mi-mini-label">Domain</span>
-                  <span className="mi-mini-value">{domain}</span>
-                </div>
-                {atsScore !== null && (
-                  <div className="mi-mini-stat">
-                    <span className="mi-mini-label">ATS Score</span>
-                    <span className="mi-mini-value">{atsScore}%
-                      <small className="mi-mini-sub">{atsRelevance}</small>
-                    </span>
-                  </div>
-                )}
-              </div>
-            </>
+          {avatarReady && (
+            <div className="mi-avatar-label">Interviewer</div>
           )}
         </section>
 
-        {/* ── RIGHT: setup form OR Q&A panel ── */}
-        {!interviewStarted && (
-          <div className="mi-setup-right">
-            <header className="mi-header">
-              <p className="mi-kicker">AI INTERVIEW STUDIO</p>
-              <h1>Mock Interview</h1>
-              <p className="mi-subtitle">
-                Upload your resume and job description. Your AI interviewer will conduct a
-                structured, voice-first interview with real-time evaluation.
-              </p>
-            </header>
+        {/* ── Right: Interview Panel (hidden until avatar loaded) ── */}
+        {avatarReady ? (
+        <section className="mi-panel">
+          {!interviewStarted ? (
+            /* ── Setup Card ── */
+            <div className="mi-card">
+              <h2 className="mi-card-title">Interview Setup</h2>
+              <p className="mi-card-subtitle">Upload your resume and provide the job description to begin a personalized mock interview.</p>
 
-            <div className="mi-setup-form">
-              <label className="mi-label">Upload Resume (PDF)
-                <input ref={resumeRef} type="file" accept="application/pdf" className="mi-file-input" />
-              </label>
-              <label className="mi-label">Job Description
+              <div className="mi-form-group">
+                <label className="mi-label">Resume</label>
+                <input
+                  ref={resumeRef}
+                  type="file"
+                  accept="application/pdf"
+                  className="mi-file-input"
+                />
+              </div>
+
+              <div className="mi-form-group">
+                <label className="mi-label">Job Description</label>
                 <textarea
                   className="mi-textarea"
-                  rows={6}
+                  rows={5}
+                  placeholder="Paste the target job description here…"
                   value={jd}
                   onChange={(e) => setJd(e.target.value)}
-                  placeholder="Paste the job description here…"
                 />
-              </label>
-              <label className="mi-label">Language
-                <select className="mi-select" value={language} onChange={(e) => setLanguage(e.target.value)}>
+              </div>
+
+              <hr className="mi-divider" />
+
+              <div className="mi-form-group">
+                <label className="mi-label">Interview Language</label>
+                <select
+                  className="mi-select"
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                >
                   <option value="en-IN">English</option>
                   <option value="hi-IN">Hindi</option>
                   <option value="ta-IN">Tamil</option>
                   <option value="te-IN">Telugu</option>
                 </select>
-              </label>
+              </div>
+
+              <hr className="mi-divider" />
+
               <button
-                className="mi-btn mi-btn-primary mi-btn-lg"
+                className="mi-btn mi-btn-primary mi-btn-start"
                 onClick={handleStart}
                 disabled={starting || !avatarReady}
               >
-                {starting ? "Starting Interview…" : !avatarReady ? "Loading Avatar…" : "Start Interview"}
+                {starting ? "Starting Interview…" : "Start Interview"}
               </button>
             </div>
-          </div>
-        )}
-
-        {interviewStarted && (
-          <section className="mi-qa-panel">
-            <div className={`mi-question-card ${speaking ? "mi-speaking" : ""}`}>
-              <div className="mi-q-header">
-                <svg className="mi-q-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                <span className="mi-q-title">Interviewer Question</span>
-                <button
-                  className="mi-replay-btn"
-                  onClick={() => speakWithAvatar(question)}
-                  disabled={speaking}
-                  title="Replay question"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-                </button>
+          ) : (
+            /* ── Active Interview ── */
+            <>
+              {/* Stats bar */}
+              <div className="mi-stats-bar">
+                <div className="mi-stat">
+                  <span className="mi-stat-label">Domain</span>
+                  <span className="mi-stat-value">{domain}</span>
+                </div>
+                <div className="mi-stat">
+                  <span className="mi-stat-label">ATS Score</span>
+                  <span className="mi-stat-value">{atsScore ?? "-"}%</span>
+                </div>
+                <div className="mi-stat">
+                  <span className="mi-stat-label">Relevance</span>
+                  <span className="mi-stat-value">{atsRelevance}</span>
+                </div>
               </div>
-              <p className="mi-question-text">{question}</p>
-            </div>
 
-            <div className="mi-answer-card">
-              <div className="mi-a-header">
-                <svg className="mi-a-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-                <span className="mi-a-title">Your Answer</span>
-                {recording && <span className="mi-recording-dot" />}
+              {/* Stage indicator */}
+              <div className="mi-stage-bar">
+                <span className="mi-stage-label">
+                  {STAGE_LABELS[stage] || stage}
+                </span>
+                <span className="mi-stage-progress">
+                  Stage {Math.max(1, currentStageIndex + 1)} of {INTERVIEW_FLOW.length}
+                </span>
               </div>
-              <textarea
-                className="mi-answer-box mi-textarea"
-                value={answer}
-                onChange={(e) => {
-                  if (!recording) {
-                    setAnswer(e.target.value);
-                    if (e.target.value.trim()) setAnswerSource("voice");
-                    else setAnswerSource("none");
-                  }
-                }}
-                readOnly={recording}
-                placeholder={recording ? "Listening… speak now" : "Press the mic button and speak your answer"}
-                rows={4}
-              />
 
-              <div className="mi-controls">
+              {/* Question card */}
+              <div className="mi-card">
+                <div className="mi-section-header">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+                  <span>Interviewer Question</span>
+                  {speaking && <span className="mi-speaking-dot" />}
+                </div>
+                <p className="mi-question-text">{question}</p>
                 <button
-                  className={`mi-ctrl-btn ${recording ? "mi-ctrl-stop" : "mi-ctrl-mic"}`}
-                  onClick={handleRecord}
+                  className="mi-btn mi-btn-secondary mi-btn-sm"
+                  onClick={replayLastSpeech}
                   disabled={speaking}
                 >
-                  {recording ? "Stop Recording" : "Record Answer"}
-                </button>
-                <button
-                  className="mi-ctrl-btn mi-ctrl-submit"
-                  onClick={handleSubmitAnswer}
-                  disabled={submitting || !answer.trim() || speaking}
-                >
-                  {submitting ? "Evaluating…" : "Submit"}
+                  {speaking ? "Speaking…" : "Replay"}
                 </button>
               </div>
-            </div>
 
-            {atsScore !== null && (
-              <details className="mi-ats-details">
-                <summary>ATS Keywords</summary>
-                <div className="mi-ats-grid">
-                  <div>
-                    <p className="mi-kw-title">Matched</p>
-                    <p className="mi-kw-list">{matchedKw}</p>
-                  </div>
-                  <div>
-                    <p className="mi-kw-title">Missing</p>
-                    <p className="mi-kw-list">{missingKw}</p>
-                  </div>
+              {/* Answer card */}
+              <div className="mi-card">
+                <div className="mi-section-header">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" /></svg>
+                  <span>Your Answer</span>
+                  {recording && <span className="mi-rec-dot" />}
                 </div>
-              </details>
-            )}
+                <textarea
+                  className="mi-answer-box"
+                  rows={5}
+                  placeholder={recording ? "Listening… speak now" : "Click Record to speak, or type your answer"}
+                  value={answer}
+                  onChange={(e) => { if (!recording) setAnswer(e.target.value); }}
+                  readOnly={recording}
+                />
+                <div className="mi-answer-actions">
+                  <button
+                    className={`mi-btn ${recording ? "mi-btn-danger" : "mi-btn-secondary"}`}
+                    onClick={handleRecord}
+                    disabled={speaking}
+                  >
+                    {recording ? "Stop Recording" : "Record Answer"}
+                  </button>
+                  <button
+                    className="mi-btn mi-btn-primary"
+                    onClick={handleSubmitAnswer}
+                    disabled={!answer.trim() || submitting || speaking}
+                  >
+                    {submitting ? "Submitting…" : "Submit Answer"}
+                  </button>
+                </div>
+              </div>
 
-            <div className="mi-timeline">
-              {INTERVIEW_FLOW.map((key, i) => (
-                <div
-                  key={key}
-                  className={`mi-tl-step ${
-                    i < currentStageIdx ? "mi-tl-done" :
-                    i === currentStageIdx ? "mi-tl-active" : ""
-                  }`}
-                >
-                  <div className="mi-tl-dot" />
-                  <span className="mi-tl-label">{STAGE_LABELS[key]}</span>
-                </div>
-              ))}
+              {/* Interview flow */}
+              <div className="mi-flow">
+                {INTERVIEW_FLOW.map((s, i) => (
+                  <span
+                    key={s}
+                    className={`mi-flow-step ${
+                      i < currentStageIndex
+                        ? "done"
+                        : i === currentStageIndex
+                        ? "active"
+                        : ""
+                    }`}
+                  >
+                    {STAGE_LABELS[s] || s}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+        ) : (
+          <section className="mi-panel mi-panel-loading">
+            <div className="mi-panel-spinner-wrap">
+              <div className="mi-spinner" />
+              <span>Loading interview environment…</span>
             </div>
           </section>
         )}

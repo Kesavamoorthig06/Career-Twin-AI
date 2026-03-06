@@ -7,6 +7,7 @@ import Dashboard from "./pages/Dashboard";
 import RagTutor from "./pages/RagTutor";
 import MockInterview from "./pages/MockInterview";
 import InterviewReport from "./pages/InterviewReport";
+import SpeakingEvaluator from "./pages/SpeakingEvaluator";
 
 export default function App() {
   return (
@@ -47,6 +48,15 @@ export default function App() {
               </ProtectedRoute>
             }
           />
+          <Route
+            path="/speaking-evaluator"
+            element={
+              <ProtectedRoute>
+                <SpeakingEvaluator />
+              </ProtectedRoute>
+            }
+          />
+
           <Route path="/" element={<Navigate to="/login" replace />} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>

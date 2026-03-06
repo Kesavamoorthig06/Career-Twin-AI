@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react";
 import type { User, LoginPayload, RegisterPayload } from "../types/auth";
-import { loginUser, registerUser, fetchMe } from "../services/authService";
+import { loginUser, registerUser, fetchMe, logoutUser } from "../services/authService";
 
 interface AuthContextType {
   user: User | null;
@@ -47,6 +47,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    const t = localStorage.getItem(TOKEN_KEY);
+    if (t) logoutUser(t);
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);

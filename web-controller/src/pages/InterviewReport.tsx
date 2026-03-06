@@ -1,216 +1,208 @@
-import { useState, useEffect } from "react";
-import { useSearchParams, Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useSearchParams, useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import * as api from "../services/interviewService";
 import "./InterviewReport.css";
 
-interface ReportData {
-  ats_score?: number;
-  matched_keywords?: string[];
-  missing_keywords?: string[];
-  technical_score?: number;
-  communication_score?: number;
-  confidence_level?: string;
-  overall_readiness?: string;
-  strengths?: string[];
-  weak_areas?: string[];
-  recommendations?: string[];
-  psychometric_traits?: Record<string, string>;
-  stage_scores?: Record<string, number>;
-  interview_summary?: string;
-  domain?: string;
-  [key: string]: unknown;
-}
-
-function pct(v: number | undefined) {
-  return v != null ? `${v}%` : "–";
-}
+/* eslint-disable @typescript-eslint/no-explicit-any */
 
 export default function InterviewReport() {
   const [params] = useSearchParams();
-  const sessionId = params.get("session_id") || "";
-  const [report, setReport] = useState<ReportData | null>(null);
+  const navigate = useNavigate();
+  const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
 
   useEffect(() => {
-    // Try localStorage first, then fetch
-    const cached = localStorage.getItem("latestInterviewReport");
-    const cachedSid = localStorage.getItem("latestInterviewSessionId");
-
-    if (cached && cachedSid === sessionId) {
+    (async () => {
+      const sessionId = params.get("session_id") || "";
+      // Try fetching from backend first; fall back to localStorage
       try {
-        setReport(JSON.parse(cached));
-        setLoading(false);
-        return;
+        if (sessionId) {
+          const data = await api.getFinalReport(sessionId);
+          setReport(data);
+          setLoading(false);
+          return;
+        }
       } catch { /* fall through */ }
-    }
 
-    if (!sessionId) {
-      setError("No session ID provided.");
+      const saved = localStorage.getItem("latestInterviewReport");
+      if (saved) {
+        try { setReport(JSON.parse(saved)); } catch { /* ignore */ }
+      }
       setLoading(false);
-      return;
-    }
-
-    api.getFinalReport(sessionId)
-      .then((data) => setReport(data.final_report || data))
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load report"))
-      .finally(() => setLoading(false));
-  }, [sessionId]);
+    })();
+  }, [params]);
 
   if (loading) {
     return (
       <div className="ir-page">
         <Navbar />
-        <main className="ir-container"><p className="ir-loading">Loading report…</p></main>
+        <main className="ir-main"><p className="ir-loading">Loading report…</p></main>
       </div>
     );
   }
 
-  if (error || !report) {
+  if (!report) {
     return (
       <div className="ir-page">
         <Navbar />
-        <main className="ir-container">
-          <p className="ir-error">{error || "No report data found."}</p>
-          <Link to="/interview" className="ir-back">← Back to Interview</Link>
+        <main className="ir-main">
+          <p className="ir-loading">No report found.</p>
+          <button className="ir-btn" onClick={() => navigate("/interview")}>Back to Interview</button>
         </main>
       </div>
     );
   }
 
-  const traits = report.psychometric_traits ? Object.entries(report.psychometric_traits) : [];
-  const stages = report.stage_scores ? Object.entries(report.stage_scores) : [];
+  const ats = report["ATS Score"] ?? "-";
+  const techScore = report["Technical Knowledge Score"] ?? "-";
+  const commScore = report["Communication Score"] ?? "-";
+  const confidence = report["Confidence Level"] ?? "-";
+  const readiness = report["Overall Readiness"] ?? "-";
+  const domain = report["Detected Domain"] ?? "-";
+  const matchedKw: string[] = report["Matched Keywords"] || [];
+  const missingKw: string[] = report["Missing Keywords"] || [];
+  const strengths: string[] = report["Strengths"] || [];
+  const weakAreas: string[] = report["Weak Areas"] || [];
+  const recommendations: string[] = report["Recommended Learning Topics"] || [];
+  const psychometric = report["Psychometric Traits"] || {};
+  const stageBreakdown: Record<string, any[]> = report["Detailed Interview Rounds"] || {};
+  const summary = report["Interview Summary"] || {};
+
+  const durationMin = summary["Interview Duration Minutes"] ?? 0;
+  const totalQuestions = summary["Total Questions Answered"] ?? 0;
 
   return (
     <div className="ir-page">
       <Navbar />
-      <main className="ir-container">
-        <header className="ir-header">
-          <p className="ir-kicker">Interview Performance</p>
-          <h1>Your Interview Report</h1>
-          {report.domain && <p className="ir-domain">Domain: {report.domain}</p>}
-        </header>
+      <main className="ir-main">
+        <h1 className="ir-title">Interview Report</h1>
 
-        {/* Score cards */}
-        <div className="ir-scores">
+        {/* ── Top scores ── */}
+        <div className="ir-scores-grid">
           <div className="ir-score-card">
             <span className="ir-score-label">ATS Score</span>
-            <span className="ir-score-value">{pct(report.ats_score)}</span>
+            <span className="ir-score-value">{ats}%</span>
           </div>
           <div className="ir-score-card">
             <span className="ir-score-label">Technical</span>
-            <span className="ir-score-value">{pct(report.technical_score)}</span>
+            <span className="ir-score-value">{techScore}/10</span>
           </div>
           <div className="ir-score-card">
             <span className="ir-score-label">Communication</span>
-            <span className="ir-score-value">{pct(report.communication_score)}</span>
+            <span className="ir-score-value">{commScore}/10</span>
           </div>
           <div className="ir-score-card">
             <span className="ir-score-label">Confidence</span>
-            <span className="ir-score-value">{report.confidence_level || "–"}</span>
+            <span className="ir-score-value">{confidence}</span>
           </div>
-          <div className="ir-score-card ir-score-wide">
-            <span className="ir-score-label">Overall Readiness</span>
-            <span className="ir-score-value">{report.overall_readiness || "–"}</span>
+          <div className="ir-score-card">
+            <span className="ir-score-label">Readiness</span>
+            <span className="ir-score-value">{readiness}</span>
+          </div>
+          <div className="ir-score-card">
+            <span className="ir-score-label">Domain</span>
+            <span className="ir-score-value ir-score-sm">{domain}</span>
           </div>
         </div>
 
-        {/* Keywords */}
-        {(report.matched_keywords?.length || report.missing_keywords?.length) && (
-          <section className="ir-card">
-            <h2>ATS Keywords</h2>
-            <div className="ir-kw-grid">
-              <div>
-                <h3 className="ir-kw-title ir-kw-match">Matched</h3>
-                <ul className="ir-kw-list">
-                  {(report.matched_keywords || []).map((k, i) => <li key={i}>{k}</li>)}
-                </ul>
-              </div>
-              <div>
-                <h3 className="ir-kw-title ir-kw-miss">Missing</h3>
-                <ul className="ir-kw-list">
-                  {(report.missing_keywords || []).map((k, i) => <li key={i}>{k}</li>)}
-                </ul>
-              </div>
-            </div>
-          </section>
-        )}
+        {/* ── Summary strip ── */}
+        <div className="ir-summary-strip">
+          <span>{totalQuestions} questions answered</span>
+          <span>Duration: {durationMin} min</span>
+        </div>
 
-        {/* Summary */}
-        {report.interview_summary && (
-          <section className="ir-card">
-            <h2>Interview Summary</h2>
-            <p className="ir-summary">{report.interview_summary}</p>
-          </section>
-        )}
-
-        {/* Strengths & Weak areas */}
+        {/* ── Keywords ── */}
         <div className="ir-two-col">
-          {report.strengths?.length ? (
-            <section className="ir-card">
-              <h2>Strengths</h2>
-              <ul className="ir-bullet-list ir-strengths">
-                {report.strengths.map((s, i) => <li key={i}>{s}</li>)}
-              </ul>
-            </section>
-          ) : null}
-          {report.weak_areas?.length ? (
-            <section className="ir-card">
-              <h2>Areas to Improve</h2>
-              <ul className="ir-bullet-list ir-weaks">
-                {report.weak_areas.map((w, i) => <li key={i}>{w}</li>)}
-              </ul>
-            </section>
-          ) : null}
+          <div className="ir-card">
+            <h3 className="ir-card-title">Matched Keywords</h3>
+            <div className="ir-tags">
+              {matchedKw.length > 0
+                ? matchedKw.map((k) => <span key={k} className="ir-tag ir-tag-match">{k}</span>)
+                : <span className="ir-empty">None</span>}
+            </div>
+          </div>
+          <div className="ir-card">
+            <h3 className="ir-card-title">Missing Keywords</h3>
+            <div className="ir-tags">
+              {missingKw.length > 0
+                ? missingKw.map((k) => <span key={k} className="ir-tag ir-tag-miss">{k}</span>)
+                : <span className="ir-empty">None</span>}
+            </div>
+          </div>
         </div>
 
-        {/* Recommendations */}
-        {report.recommendations?.length ? (
-          <section className="ir-card">
-            <h2>Recommendations</h2>
-            <ol className="ir-rec-list">
-              {report.recommendations.map((r, i) => <li key={i}>{r}</li>)}
-            </ol>
-          </section>
-        ) : null}
+        {/* ── Strengths / Weak Areas / Recommendations ── */}
+        <div className="ir-three-col">
+          <div className="ir-card">
+            <h3 className="ir-card-title">Strengths</h3>
+            <ul className="ir-list">{strengths.map((s) => <li key={s}>{s}</li>)}</ul>
+            {strengths.length === 0 && <span className="ir-empty">—</span>}
+          </div>
+          <div className="ir-card">
+            <h3 className="ir-card-title">Weak Areas</h3>
+            <ul className="ir-list">{weakAreas.map((s) => <li key={s}>{s}</li>)}</ul>
+            {weakAreas.length === 0 && <span className="ir-empty">—</span>}
+          </div>
+          <div className="ir-card">
+            <h3 className="ir-card-title">Recommendations</h3>
+            <ul className="ir-list">{recommendations.map((s) => <li key={s}>{s}</li>)}</ul>
+            {recommendations.length === 0 && <span className="ir-empty">—</span>}
+          </div>
+        </div>
 
-        {/* Psychometric traits */}
-        {traits.length > 0 && (
-          <section className="ir-card">
-            <h2>Psychometric Traits</h2>
+        {/* ── Psychometric Traits ── */}
+        {Object.keys(psychometric).length > 0 && (
+          <div className="ir-card">
+            <h3 className="ir-card-title">Psychometric Traits</h3>
             <div className="ir-trait-grid">
-              {traits.map(([k, v]) => (
-                <div key={k} className="ir-trait">
-                  <span className="ir-trait-name">{k}</span>
-                  <span className="ir-trait-val">{v}</span>
+              {Object.entries(psychometric).map(([trait, value]) => (
+                <div key={trait} className="ir-trait">
+                  <span className="ir-trait-label">{trait}</span>
+                  <span className="ir-trait-value">{String(value)}</span>
                 </div>
               ))}
             </div>
-          </section>
+          </div>
         )}
 
-        {/* Stage breakdown */}
-        {stages.length > 0 && (
-          <section className="ir-card">
-            <h2>Stage Breakdown</h2>
-            <div className="ir-stage-grid">
-              {stages.map(([k, v]) => (
-                <div key={k} className="ir-stage-row">
-                  <span className="ir-stage-name">{k.replace(/_/g, " ")}</span>
-                  <div className="ir-stage-bar-bg">
-                    <div className="ir-stage-bar" style={{ width: `${Math.min(v, 100)}%` }} />
+        {/* ── Stage Breakdown ── */}
+        {Object.entries(stageBreakdown).map(([stage, items]) =>
+          (items as any[]).length > 0 ? (
+            <div key={stage} className="ir-card">
+              <h3 className="ir-card-title">{stage}</h3>
+              {(items as any[]).map((item: any, idx: number) => (
+                <div key={idx} className="ir-qa-block">
+                  <p className="ir-qa-q"><strong>Q:</strong> {item.question}</p>
+                  <p className="ir-qa-a"><strong>A:</strong> {item.answer_excerpt}</p>
+                  <div className="ir-qa-scores">
+                    <span>Tech: {item.technical_score}/10</span>
+                    <span>Clarity: {item.clarity_score}/10</span>
                   </div>
-                  <span className="ir-stage-score">{v}%</span>
+                  {item.strengths?.length > 0 && (
+                    <div className="ir-qa-detail">
+                      <span className="ir-qa-detail-label">Strengths:</span> {item.strengths.join(", ")}
+                    </div>
+                  )}
+                  {item.missing_concepts?.length > 0 && (
+                    <div className="ir-qa-detail">
+                      <span className="ir-qa-detail-label">Gaps:</span> {item.missing_concepts.join(", ")}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
-          </section>
+          ) : null
         )}
 
+        {/* ── Actions ── */}
         <div className="ir-actions">
-          <Link to="/interview" className="ir-back">← Start New Interview</Link>
-          <Link to="/dashboard" className="ir-back">← Dashboard</Link>
+          <button className="ir-btn" onClick={() => navigate("/interview")}>
+            New Interview
+          </button>
+          <button className="ir-btn ir-btn-ghost" onClick={() => navigate("/dashboard")}>
+            Dashboard
+          </button>
         </div>
       </main>
     </div>

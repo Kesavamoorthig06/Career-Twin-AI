@@ -1,270 +1,260 @@
-/* ── Interview Report – B&W minimal ── */
+/* InterviewReport — B&W dark theme */
 
 .ir-page {
   min-height: 100vh;
   background: #0a0a0a;
+}
+
+.ir-main {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.ir-title {
+  margin: 0 0 1.25rem;
+  font-size: 1.35rem;
+  font-weight: 500;
   color: #e5e5e5;
 }
 
-.ir-container {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 2rem 1.25rem 3rem;
-}
-
-.ir-loading,
-.ir-error {
-  text-align: center;
-  margin-top: 4rem;
-  font-size: 1.1rem;
+.ir-loading {
   color: #666;
+  text-align: center;
+  padding: 3rem 0;
 }
 
-.ir-header {
-  margin-bottom: 1.5rem;
-}
-
-.ir-kicker {
-  margin: 0;
-  color: #888;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.ir-header h1 {
-  margin: 6px 0 6px;
-  font-size: 2rem;
-  line-height: 1.2;
-  font-weight: 300;
-  color: #fff;
-}
-
-.ir-domain {
-  margin: 0;
-  color: #888;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-/* ── Score cards ── */
-.ir-scores {
+/* ── Score grid ───────────────────────────────────────────────────────────── */
+.ir-scores-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  margin-bottom: 1.25rem;
-}
-
-.ir-score-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 16px 10px;
-  border-radius: 8px;
-  background: #111;
-  border: 1px solid #1a1a1a;
-}
-
-.ir-score-wide {
-  grid-column: span 3;
-}
-
-.ir-score-label {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: #666;
-  font-weight: 700;
-}
-
-.ir-score-value {
-  font-size: 22px;
-  font-weight: 800;
-  color: #fff;
-}
-
-/* ── Generic card ── */
-.ir-card {
-  background: #111;
-  border: 1px solid #1a1a1a;
-  border-radius: 8px;
-  padding: 20px;
+  gap: 0.75rem;
   margin-bottom: 1rem;
 }
 
-.ir-card h2 {
-  margin: 0 0 12px;
-  font-size: 17px;
-  color: #fff;
+.ir-score-card {
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  background: #111;
+  padding: 0.85rem;
+  text-align: center;
 }
 
-/* ── Keywords ── */
-.ir-kw-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-}
-
-.ir-kw-title {
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin: 0 0 8px;
-}
-
-.ir-kw-match { color: #ccc; }
-.ir-kw-miss  { color: #666; }
-
-.ir-kw-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ir-kw-list li {
-  padding: 4px 10px;
-  border-radius: 3px;
-  font-size: 12px;
+.ir-score-label {
+  display: block;
+  color: #555;
+  font-size: 0.65rem;
   font-weight: 600;
-  border: 1px solid #222;
-  background: #0e0e0e;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.ir-score-value {
+  display: block;
+  margin-top: 0.3rem;
+  color: #e5e5e5;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.ir-score-sm {
+  font-size: 0.8rem;
+}
+
+/* ── Summary strip ────────────────────────────────────────────────────────── */
+.ir-summary-strip {
+  display: flex;
+  gap: 1.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  background: #111;
+  color: #777;
+  font-size: 0.78rem;
+  margin-bottom: 1rem;
+}
+
+/* ── Cards ────────────────────────────────────────────────────────────────── */
+.ir-card {
+  border: 1px solid #1a1a1a;
+  border-radius: 8px;
+  background: #111;
+  padding: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.ir-card-title {
+  margin: 0 0 0.65rem;
+  font-size: 0.85rem;
+  font-weight: 600;
   color: #ccc;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-/* ── Summary ── */
-.ir-summary {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.7;
-  color: #aaa;
-}
-
-/* ── Two-column layout ── */
+/* ── Grid layouts ─────────────────────────────────────────────────────────── */
 .ir-two-col {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
 }
 
-/* ── Bullet lists ── */
-.ir-bullet-list {
-  margin: 0;
-  padding-left: 20px;
-  font-size: 14px;
-  line-height: 1.8;
+.ir-three-col {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+/* ── Tags ─────────────────────────────────────────────────────────────────── */
+.ir-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.ir-tag {
+  padding: 0.25rem 0.55rem;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 500;
+}
+
+.ir-tag-match {
+  background: #1a1a1a;
   color: #ccc;
+  border: 1px solid #333;
 }
 
-.ir-strengths li::marker { color: #ccc; }
-.ir-weaks li::marker    { color: #666; }
+.ir-tag-miss {
+  background: #1a0a0a;
+  color: #999;
+  border: 1px solid #2a1515;
+}
 
-/* ── Recommendations ── */
-.ir-rec-list {
+.ir-empty {
+  color: #444;
+  font-size: 0.78rem;
+  font-style: italic;
+}
+
+/* ── List ─────────────────────────────────────────────────────────────────── */
+.ir-list {
   margin: 0;
-  padding-left: 20px;
-  font-size: 14px;
-  line-height: 1.8;
-  color: #aaa;
+  padding-left: 1.1rem;
+  color: #bbb;
+  font-size: 0.8rem;
+  line-height: 1.7;
 }
 
-/* ── Psychometric traits ── */
+/* ── Psychometric traits ──────────────────────────────────────────────────── */
 .ir-trait-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.75rem;
 }
 
 .ir-trait {
-  display: flex;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-radius: 6px;
-  background: #0e0e0e;
-  border: 1px solid #1a1a1a;
+  text-align: center;
 }
 
-.ir-trait-name {
+.ir-trait-label {
+  display: block;
+  color: #666;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.ir-trait-value {
+  display: block;
+  margin-top: 0.2rem;
+  color: #e5e5e5;
+  font-size: 0.85rem;
+  font-weight: 500;
   text-transform: capitalize;
-  font-size: 13px;
-  color: #888;
 }
 
-.ir-trait-val {
-  font-weight: 700;
-  font-size: 13px;
-  color: #fff;
+/* ── Q&A blocks ───────────────────────────────────────────────────────────── */
+.ir-qa-block {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid #1a1a1a;
 }
 
-/* ── Stage breakdown ── */
-.ir-stage-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.ir-qa-block:last-child {
+  border-bottom: none;
 }
 
-.ir-stage-row {
-  display: grid;
-  grid-template-columns: 200px 1fr 40px;
-  align-items: center;
-  gap: 10px;
+.ir-qa-q, .ir-qa-a {
+  margin: 0 0 0.35rem;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: #bbb;
 }
 
-.ir-stage-name {
-  font-size: 13px;
-  text-transform: capitalize;
-  color: #888;
+.ir-qa-q strong, .ir-qa-a strong {
+  color: #ddd;
 }
 
-.ir-stage-bar-bg {
-  height: 10px;
-  border-radius: 5px;
-  background: #1a1a1a;
-  overflow: hidden;
-}
-
-.ir-stage-bar {
-  height: 100%;
-  border-radius: 5px;
-  background: #fff;
-  transition: width 0.4s ease;
-}
-
-.ir-stage-score {
-  font-size: 12px;
-  font-weight: 700;
-  color: #fff;
-  text-align: right;
-}
-
-/* ── Actions ── */
-.ir-actions {
+.ir-qa-scores {
   display: flex;
   gap: 1rem;
-  margin-top: 1rem;
+  margin-top: 0.3rem;
+  color: #666;
+  font-size: 0.72rem;
+  font-weight: 500;
 }
 
-.ir-back {
-  color: #ccc;
-  text-decoration: none;
-  font-size: 14px;
+.ir-qa-detail {
+  margin-top: 0.3rem;
+  color: #777;
+  font-size: 0.72rem;
+}
+
+.ir-qa-detail-label {
   font-weight: 600;
+  color: #888;
 }
 
-.ir-back:hover {
-  color: #fff;
-  text-decoration: underline;
+/* ── Buttons ──────────────────────────────────────────────────────────────── */
+.ir-actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+  justify-content: center;
 }
 
-@media (max-width: 860px) {
-  .ir-scores { grid-template-columns: 1fr 1fr; }
-  .ir-score-wide { grid-column: span 2; }
-  .ir-kw-grid { grid-template-columns: 1fr; }
+.ir-btn {
+  padding: 0.55rem 1.25rem;
+  border: 1px solid #fff;
+  border-radius: 6px;
+  background: #fff;
+  color: #000;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ir-btn:hover {
+  background: #e5e5e5;
+}
+
+.ir-btn-ghost {
+  background: transparent;
+  color: #ccc;
+  border-color: #333;
+}
+
+.ir-btn-ghost:hover {
+  background: #1a1a1a;
+  border-color: #444;
+}
+
+/* ── Responsive ───────────────────────────────────────────────────────────── */
+@media (max-width: 700px) {
+  .ir-scores-grid { grid-template-columns: repeat(2, 1fr); }
   .ir-two-col { grid-template-columns: 1fr; }
-  .ir-stage-row { grid-template-columns: 1fr; gap: 4px; }
-  .ir-header h1 { font-size: 1.5rem; }
+  .ir-three-col { grid-template-columns: 1fr; }
+  .ir-trait-grid { grid-template-columns: 1fr; }
 }

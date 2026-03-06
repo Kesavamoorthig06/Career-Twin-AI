@@ -35,3 +35,10 @@ export async function fetchMe(token: string): Promise<User> {
   if (!res.ok) throw new Error("Session expired");
   return res.json();
 }
+
+export async function logoutUser(token: string): Promise<void> {
+  await fetch(`${API}/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch(() => { /* ignore errors — token is cleared client-side regardless */ });
+}

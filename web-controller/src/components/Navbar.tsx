@@ -1,11 +1,10 @@
-import { Link, useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import "./Navbar.css";
 
 export default function Navbar() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
 
   const handleLogout = () => {
     logout();
@@ -21,24 +20,6 @@ export default function Navbar() {
         <span className="ct-brand-name">Career Twin AI</span>
       </Link>
       <div className="ct-navbar-links">
-        <Link
-          to="/dashboard"
-          className={`ct-nav-link ${location.pathname === "/dashboard" ? "active" : ""}`}
-        >
-          Dashboard
-        </Link>
-        <Link
-          to="/tutor"
-          className={`ct-nav-link ${location.pathname === "/tutor" ? "active" : ""}`}
-        >
-          RAG Tutor
-        </Link>
-        <Link
-          to="/interview"
-          className={`ct-nav-link ${location.pathname.startsWith("/interview") ? "active" : ""}`}
-        >
-          Mock Interview
-        </Link>
       </div>
       <div className="ct-navbar-user">
         <span className="ct-user-name">{user.name}</span>

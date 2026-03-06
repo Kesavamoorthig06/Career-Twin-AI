@@ -117,16 +117,16 @@ export default defineConfig({
       allow: ['../TalkingHead', '.'],
     },
     proxy: {
-      // Proxy RAG backend endpoints to FastAPI (uvicorn on port 8000)
-      '/upload': 'http://127.0.0.1:8000',
-      '/chat': 'http://127.0.0.1:8000',
-      '/lesson': 'http://127.0.0.1:8000',
-      '/session': 'http://127.0.0.1:8000',
-      '/sessions': 'http://127.0.0.1:8000',
-      // Auth backend (port 8000)
-      '/api/auth': 'http://127.0.0.1:8000',
-      // Interview backend (port 8000 — unified)
-      '/api/interview': 'http://127.0.0.1:8000',
+      // Proxy RAG backend endpoints to FastAPI (uvicorn on port 8001)
+      '/upload': 'http://127.0.0.1:8001',
+      '/chat': 'http://127.0.0.1:8001',
+      '/lesson': 'http://127.0.0.1:8001',
+      '/session': 'http://127.0.0.1:8001',
+      '/sessions': 'http://127.0.0.1:8001',
+      '/speaking-evaluator': 'http://127.0.0.1:8001',
+      // Auth backend (port 8001)
+      '/api/auth': 'http://127.0.0.1:8001',
+      '/api/interview': 'http://127.0.0.1:8001',
     },
     watch: {
       // Ignore everything outside the project directory to prevent crashes

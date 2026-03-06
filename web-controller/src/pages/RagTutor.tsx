@@ -361,7 +361,7 @@ export default function RagTutor() {
   const [speaking, setSpeaking] = useState(false);
   const [detectedMood, setDetectedMood] = useState<Emotion>("neutral");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [selectedModel, setSelectedModel] = useState(AVATAR_MODELS[0]);
+  const [selectedModel] = useState(AVATAR_MODELS[0]);
   const [uploading, setUploading] = useState(false);
   const [hasDocument, setHasDocument] = useState(false);
   const [micActive, setMicActive] = useState(false);
@@ -370,6 +370,7 @@ export default function RagTutor() {
   const [historySessions, setHistorySessions] = useState<HistorySession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [highlightSentenceIndex, setHighlightSentenceIndex] = useState(-1);
+  const [highlightWordIndex, setHighlightWordIndex] = useState(-1);
   const [activeSpokenText, setActiveSpokenText] = useState("");
   // Maps word index → sentence index, built when speech starts
   const wordToSentenceMapRef = useRef<number[]>([]);
@@ -382,124 +383,27 @@ export default function RagTutor() {
   useEffect(() => { speakingRef.current = speaking; }, [speaking]);
   useEffect(() => { micActiveRef.current = micActive; }, [micActive]);
 
-  // ─── Realistic tutor animation system ─────────────────────────────────────
-  // Mixes deliberate teaching gestures with natural IK hand movements,
-  // head nods, eye-contact glances, and occasional micro-expressions
-  // for a lifelike tutor experience.
-
-  // Deliberate teaching gestures — used sparingly between natural moves
-  const TEACHING_GESTURES: { name: string; dur: number; weight: number; mirror?: boolean }[] = [
-    { name: 'handup', dur: 2.5, weight: 3 },                // open palm — explaining
-    { name: 'handup', dur: 2.5, weight: 2, mirror: true },  // right hand palm up
-    { name: 'index',  dur: 2,   weight: 3 },                // pointing — emphasising
-    { name: 'index',  dur: 2,   weight: 2, mirror: true },  // right hand pointing
-    { name: 'side',   dur: 2.5, weight: 2 },                // arm to side — presenting
-    { name: 'side',   dur: 2.5, weight: 1, mirror: true },  // right side present
-    { name: 'ok',     dur: 1.8, weight: 1 },                // OK sign — confirming
-    { name: 'shrug',  dur: 2.2, weight: 1 },                // questioning (both arms)
-    { name: 'thumbup', dur: 1.8, weight: 1 },               // approval
-  ];
-
-  // Weighted random pick
-  const pickWeightedGesture = useCallback(() => {
-    const total = TEACHING_GESTURES.reduce((s, g) => s + g.weight, 0);
-    let r = Math.random() * total;
-    for (const g of TEACHING_GESTURES) {
-      r -= g.weight;
-      if (r <= 0) return g;
-    }
-    return TEACHING_GESTURES[0];
-  }, []);
-
+  // ─── Avatar animation on speech start/stop ────────────────────────────────
+  // Minimal: point at board once when speech begins, then stay still.
   useEffect(() => {
     const head = headRef.current;
     if (!head) return;
 
     if (speaking) {
-      // Animation action types — cycled with weighted randomness
-      // for natural variety. The tutor:
-      //   - Mostly talks with natural IK hand movements (speakWithHands)
-      //   - Sometimes makes deliberate gestures (pointing, palm up, etc.)
-      //   - Occasionally nods or shakes head
-      //   - Periodically makes eye contact with camera
-      type AnimAction = 'hands' | 'gesture' | 'nod';
-      const actions: { type: AnimAction; weight: number }[] = [
-        { type: 'hands',   weight: 5 },  // natural IK hand movements
-        { type: 'gesture', weight: 3 },  // deliberate teaching gesture
-        { type: 'nod',     weight: 2 },  // head nod (agreement/emphasis)
-      ];
-      const totalWeight = actions.reduce((s, a) => s + a.weight, 0);
-      let lastAction: AnimAction | null = null;
-
-      const pickAction = (): AnimAction => {
-        // Avoid repeating the same action twice in a row
-        let picked: AnimAction;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          let r = Math.random() * totalWeight;
-          for (const a of actions) {
-            r -= a.weight;
-            if (r <= 0) { picked = a.type; break; }
-          }
-          picked = picked! || 'hands';
-          if (picked !== lastAction || attempt === 4) break;
-        }
-        lastAction = picked!;
-        return picked!;
-      };
-
-      const doAction = () => {
-        if (!speakingRef.current || !head) return;
-        const action = pickAction();
-
-        switch (action) {
-          case 'hands':
-            // Natural IK-based hand movement — looks most organic
-            head.speakWithHands(0, 0.9);
-            break;
-          case 'gesture': {
-            const g = pickWeightedGesture();
-            // Use the gesture's preferred mirror side if set,
-            // otherwise randomise for variety
-            const mirror = g.mirror ?? Math.random() > 0.5;
-            head.playGesture(g.name, g.dur, mirror, 800);
-            break;
-          }
-          case 'nod':
-            // Head nod for emphasis/agreement — very human
-            head.playGesture('yes', 1.5, false, 500);
-            break;
-        }
-      };
-
-      // Initial natural hand movement after a short delay
-      const firstTimer = setTimeout(() => {
-        if (!speakingRef.current) return;
-        head.speakWithHands(0, 0.95);
-      }, 600 + Math.random() * 800);
-
-      // Cycle animation actions at varying intervals (2.5–5.5s)
-      // Shorter intervals = more alive; varied = more natural
-      let actionTimer: ReturnType<typeof setTimeout> | null = null;
-      const scheduleNext = () => {
-        const delay = 2500 + Math.random() * 3000;
-        actionTimer = setTimeout(() => {
-          if (!speakingRef.current) return;
-          doAction();
-          scheduleNext();
-        }, delay);
-      };
-      scheduleNext();
-
+      // Point at the board briefly, then drop hand
+      head.playGesture('index', 2, false, 800);
+      // After pointing, stop the gesture so avatar stays still
+      const timer = setTimeout(() => {
+        head.stopGesture(500);
+      }, 2500);
       return () => {
-        clearTimeout(firstTimer);
-        if (actionTimer) clearTimeout(actionTimer);
+        clearTimeout(timer);
         head.stopGesture(500);
       };
     } else {
-      // Cleanup when speaking stops
       head.stopGesture(500);
     }
-  }, [speaking, pickWeightedGesture]);
+  }, [speaking]);
 
   // ─── Manual stop speech ──────────────────────────────────────────────────
   const handleStopSpeaking = useCallback(() => {
@@ -511,42 +415,42 @@ export default function RagTutor() {
     head.stopGesture(300);
     setSpeaking(false);
     setHighlightSentenceIndex(-1);
+    setHighlightWordIndex(-1);
     setActiveSpokenText("");
     wordToSentenceMapRef.current = [];
   }, []);
 
-  // Scroll to show the START of the latest content when messages change
+  // Scroll to keep latest content visible — only scroll DOWN, never jump up
   useEffect(() => {
     const container = boardContentRef.current;
     if (!container || messages.length === 0) return;
 
-    // Find the last rendered message element and scroll its TOP into view
-    const allMsgEls = container.querySelectorAll(
-      '.chalk-section, .chalk-question, .chalk-system'
-    );
-    const lastEl = allMsgEls[allMsgEls.length - 1];
-    if (lastEl) {
-      lastEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
+    // Simply scroll to the bottom so the newest content is visible
+    // requestAnimationFrame ensures DOM has rendered the new message
+    requestAnimationFrame(() => {
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: 'smooth',
+      });
+    });
   }, [messages]);
 
-  // Auto-scroll to keep the currently-spoken sentence visible during speech
+  // Auto-scroll to keep the currently-spoken word/sentence visible during speech
   useEffect(() => {
-    if (highlightSentenceIndex < 0) return;
+    if (highlightWordIndex < 0 && highlightSentenceIndex < 0) return;
     const container = boardContentRef.current;
     if (!container) return;
-    const activeEl = container.querySelector('.active-sentence') as HTMLElement | null;
+    // Prefer active word, fall back to active sentence
+    const activeEl = (container.querySelector('.active-word') ||
+                      container.querySelector('.active-sentence')) as HTMLElement | null;
     if (!activeEl) return;
 
-    // Check if the active sentence is outside the visible area of the container
     const containerRect = container.getBoundingClientRect();
-    const sentRect = activeEl.getBoundingClientRect();
-    if (sentRect.bottom > containerRect.bottom - 20 || sentRect.top < containerRect.top + 20) {
+    const elRect = activeEl.getBoundingClientRect();
+    if (elRect.bottom > containerRect.bottom - 20 || elRect.top < containerRect.top + 20) {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [highlightSentenceIndex]);
+  }, [highlightWordIndex, highlightSentenceIndex]);
 
   /** Persist chat messages to Redis whenever they change meaningfully */
   const saveMessagesToRedis = useCallback(async (msgs: ChatMessage[]) => {
@@ -587,6 +491,11 @@ export default function RagTutor() {
       cameraRotateEnable: true,
       cameraPanEnable: true,
       cameraZoomEnable: true,
+      // Keep avatar posture still and eyes looking straight at camera
+      avatarIdleEyeContact: 1.0,
+      avatarIdleHeadMove: 0,
+      avatarSpeakingEyeContact: 1.0,
+      avatarSpeakingHeadMove: 0,
     });
 
     headRef.current = head;
@@ -608,6 +517,12 @@ export default function RagTutor() {
         );
         // Set neutral upright pose — no hip-cocking or model-like stance
         await head.playPose('straight', null, 60);
+        // Strip pose/head animations so avatar never cycles body positions
+        if (head.animQueue) {
+          head.animQueue = head.animQueue.filter(
+            (a: any) => !['pose', 'head'].includes(a.template?.name)
+          );
+        }
         setLoading(false);
         head.start();
       } catch (err: unknown) {
@@ -618,6 +533,8 @@ export default function RagTutor() {
     })();
 
     return () => {
+      cancelSpeech();
+      if (head.isStreaming) head.streamInterrupt();
       head.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -724,13 +641,15 @@ export default function RagTutor() {
     }
   }, [startMicListener, stopMicListener]);
 
-  // Cleanup on unmount
+  // Auto-start mic listener on mount so wake words work immediately
   useEffect(() => {
+    startMicListener();
     return () => {
+      micActiveRef.current = false;
       const rec = recognizerRef.current;
       if (rec) { try { rec.stop(); } catch { /* noop */ } }
     };
-  }, []);
+  }, [startMicListener]);
 
   // Load previous RAG session on mount — NO auto-restore now.
   // Sessions are loaded on-demand from the History panel.
@@ -793,39 +712,6 @@ export default function RagTutor() {
     setHasDocument(false);
   }, []);
 
-  // Switch avatar model
-  const handleModelChange = useCallback(
-    async (model: (typeof AVATAR_MODELS)[number]) => {
-      const head = headRef.current;
-      if (!head || loading) return;
-      setSelectedModel(model);
-      setLoading(true);
-      setProgress(0);
-      try {
-        await head.showAvatar(
-          {
-            url: model.url,
-            body: model.body,
-            avatarMood: "neutral",
-            lipsyncLang: "en",
-          },
-          (ev: ProgressEvent) => {
-            if (ev.lengthComputable)
-              setProgress(Math.round((ev.loaded / ev.total) * 100));
-          }
-        );
-        // Set neutral upright pose for new model
-        await head.playPose('straight', null, 60);
-        setLoading(false);
-      } catch (err: unknown) {
-        console.error("Failed to load avatar:", err);
-        setError(err instanceof Error ? err.message : String(err));
-        setLoading(false);
-      }
-    },
-    [loading]
-  );
-
   // ─── TTS streaming helper — speaks text through the avatar ─────────────────
   // displayText: the text to show in the chat bubble (may differ from spoken text,
   //   e.g. includes "[Topic]\n\n" prefix). If omitted, responseText is used.
@@ -848,6 +734,7 @@ export default function RagTutor() {
       setSpeaking(true);
       setActiveSpokenText(displayText ?? responseText);
       setHighlightSentenceIndex(-1);
+      setHighlightWordIndex(-1);
 
       // Build word-to-sentence map from the display text body.
       // We strip the [Topic] prefix since it's not spoken.
@@ -858,93 +745,33 @@ export default function RagTutor() {
       const sentenceTexts = spokenBody.match(/[^.!?\n]+[.!?\n]*/g) || [spokenBody];
       const wordMap: number[] = [];
       sentenceTexts.forEach((sent, sIdx) => {
-        const wordsInSent = sent.trim().split(/\s+/).filter(w => w.length > 0);
+        // Only count tokens containing \w to match Azure wordBoundary filter
+        const wordsInSent = sent.trim().split(/\s+/).filter(w => /\w/.test(w));
         wordsInSent.forEach(() => wordMap.push(sIdx));
       });
       wordToSentenceMapRef.current = wordMap;
 
-      // Track first audio chunk — text + "speaking" status are revealed there
-      let firstChunk = true;
       const revealText = displayText ?? responseText;
 
       try {
         const ssml = buildFullSsml(sentences);
         const synthesizer = await getSynthesizer();
 
-        // Viseme buffers — we collect Oculus viseme IDs with timing,
-        // then flush them alongside each audio chunk.
-        const visemeBuf = { visemes: [] as string[], vtimes: [] as number[], vdurations: [] as number[] };
+        // ── Phase 1: Synthesize everything first ─────────────────────
+        // Collect ALL audio, visemes, and word boundaries before playback
+        // so nothing is lost while AudioWorklet initializes.
+        const audioChunks: ArrayBuffer[] = [];
+        const allVisemes: string[] = [];
+        const allVtimes: number[] = [];
+        const allVdurations: number[] = [];
+        const allWords: string[] = [];
+        const allWtimes: number[] = [];
+        const allWdurations: number[] = [];
+        // Word-level highlight schedule: globalWordIndex → wtime (ms)
+        const hlWordTimings: { wordIdx: number; sentIdx: number; wtime: number }[] = [];
         let prevViseme: { viseme: string; vtime: number } | null = null;
-
-        // Word buffers — we collect word boundaries from Azure and flush
-        // them alongside each audio chunk for TalkingHead lip-sync.
-        const wordBuf = { words: [] as string[], wtimes: [] as number[], wdurations: [] as number[] };
         let prevWord: { text: string; wtime: number } | null = null;
-
-        // ── Timer-based sentence highlighting ──────────────────────────
-        // We schedule setTimeout calls directly from Azure's wordBoundary
-        // events, bypassing TalkingHead's animation queue entirely.
-        // This guarantees highlighting fires reliably.
-        let hlWordCounter = 0;               // counts only accepted word events
-        let hlLastSentIdx = -1;              // last sentence we scheduled
-        let hlPlaybackStart = 0;             // performance.now() at playback start
-        const hlPending: { sentIdx: number; wtime: number }[] = [];
-        const hlTimers: ReturnType<typeof setTimeout>[] = [];
-
-        const scheduleHighlight = (sentIdx: number, wtime: number) => {
-          if (sentIdx === hlLastSentIdx) return; // same sentence, skip
-          hlLastSentIdx = sentIdx;
-          if (hlPlaybackStart === 0) {
-            // Playback hasn't started yet — buffer
-            hlPending.push({ sentIdx, wtime });
-          } else {
-            const elapsed = performance.now() - hlPlaybackStart;
-            const delay = Math.max(0, wtime - elapsed);
-            hlTimers.push(setTimeout(() => {
-              setHighlightSentenceIndex(sentIdx);
-            }, delay));
-          }
-        };
-
-        await head.streamStart(
-          {
-            sampleRate: 48000,
-            mood: dominantEmotion,
-            waitForAudioChunks: true,
-          },
-          // ── onAudioStart — worklet reports first audio sample played
-          () => {
-            hlPlaybackStart = performance.now();
-            // Flush any word highlights that arrived before playback started
-            for (const { sentIdx, wtime } of hlPending) {
-              const delay = Math.max(0, wtime);
-              hlTimers.push(setTimeout(() => {
-                setHighlightSentenceIndex(sentIdx);
-              }, delay));
-            }
-            hlPending.length = 0;
-          },
-          // ── onAudioEnd
-          () => {
-            // Clear pending highlight timers
-            hlTimers.forEach(t => clearTimeout(t));
-            hlTimers.length = 0;
-            setSpeaking(false);
-            setHighlightSentenceIndex(-1);
-            setActiveSpokenText("");
-            wordToSentenceMapRef.current = [];
-            head.setMood("neutral");
-            setDetectedMood("neutral");
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === twinMsgId ? { ...m, status: "done" } : m
-              )
-            );
-          },
-          // ── onSubtitles — not used; highlighting is handled by our
-          // timer system above for maximum reliability
-          null
-        );
+        let hlWordCounter = 0;
 
         synthesizer.visemeReceived = (
           _s: unknown,
@@ -953,56 +780,37 @@ export default function RagTutor() {
           if (e.visemeId == null || e.audioOffset == null) return;
           const vtime = e.audioOffset / 10000; // 100-ns ticks → ms
           const viseme = VISEME_MAP[e.visemeId] ?? "sil";
-
-          // Duration = gap to next viseme; we push the *previous* viseme
-          // once we know how long it lasted.
           if (prevViseme) {
             let vduration = vtime - prevViseme.vtime;
-            if (vduration < 20) vduration = 20; // minimum 20 ms
-            visemeBuf.visemes.push(prevViseme.viseme);
-            visemeBuf.vtimes.push(prevViseme.vtime);
-            visemeBuf.vdurations.push(vduration);
+            if (vduration < 20) vduration = 20;
+            allVisemes.push(prevViseme.viseme);
+            allVtimes.push(prevViseme.vtime);
+            allVdurations.push(vduration);
           }
           prevViseme = { viseme, vtime };
         };
 
-        // Word boundary — collect words into a buffer. They will be flushed
-        // alongside each audio chunk so TalkingHead can schedule subtitle
-        // events on its own internal clock (perfectly synced with lip-sync).
         synthesizer.wordBoundary = (
           _s: unknown,
           e: { textOffset?: number; wordLength?: number; audioOffset?: number; text?: string; boundaryType?: number }
         ) => {
           try {
             if (e.audioOffset == null) return;
-
-            // Azure SDK (v1.25+) fires wordBoundary for punctuation (1) and
-            // sentence markers (2) too — not just words (0).  We must skip
-            // non-word boundaries so our subtitle word counter stays in sync
-            // with the whitespace-delimited word-to-sentence map.
             if (e.boundaryType != null && e.boundaryType !== 0) return;
             const text = e.text ?? "";
-            // Fallback for older SDK versions without boundaryType:
-            // skip entries that contain no word characters (pure punctuation).
             if (!/\w/.test(text)) return;
-
             const wtime = e.audioOffset / 10000; // 100-ns → ms
 
-            // Schedule sentence highlighting based on word index
             const sentIdx = wordToSentenceMapRef.current[hlWordCounter] ?? -1;
-            if (sentIdx >= 0) {
-              scheduleHighlight(sentIdx, wtime);
-            }
+            hlWordTimings.push({ wordIdx: hlWordCounter, sentIdx, wtime });
             hlWordCounter++;
 
-            // Duration = gap to next word; push the *previous* word
-            // once we know how long it lasted.
             if (prevWord) {
               let wduration = wtime - prevWord.wtime;
               if (wduration < 50) wduration = 50;
-              wordBuf.words.push(prevWord.text);
-              wordBuf.wtimes.push(prevWord.wtime);
-              wordBuf.wdurations.push(wduration);
+              allWords.push(prevWord.text);
+              allWtimes.push(prevWord.wtime);
+              allWdurations.push(wduration);
             }
             prevWord = { text, wtime };
           } catch { /* don't let word tracking break speech */ }
@@ -1012,73 +820,27 @@ export default function RagTutor() {
           _s: unknown,
           e: { result: { audioData: ArrayBuffer } }
         ) => {
-          if (!head.isStreaming) return;
-
-          // Reveal answer text on the very first audio chunk so the user
-          // sees text appear at the same moment lip-sync begins.
-          if (firstChunk) {
-            firstChunk = false;
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === twinMsgId
-                  ? { ...m, text: revealText, emotion: dominantEmotion, status: "speaking" }
-                  : m
-              )
-            );
-          }
-
-          // Offset subtitle word times so highlighting matches actual
-          // audio output (compensates for AudioWorklet buffering latency).
-          const SUBTITLE_DELAY_MS = 800;
-          const wt = wordBuf.wtimes.splice(0, wordBuf.wtimes.length);
-          const wtShifted = wt.map(t => t + SUBTITLE_DELAY_MS);
-
-          head.streamAudio({
-            audio: e.result.audioData,
-            visemes: visemeBuf.visemes.splice(0, visemeBuf.visemes.length),
-            vtimes: visemeBuf.vtimes.splice(0, visemeBuf.vtimes.length),
-            vdurations: visemeBuf.vdurations.splice(0, visemeBuf.vdurations.length),
-            words: wordBuf.words.splice(0, wordBuf.words.length),
-            wtimes: wtShifted,
-            wdurations: wordBuf.wdurations.splice(0, wordBuf.wdurations.length),
-          });
+          audioChunks.push(e.result.audioData);
         };
 
+        // Wait for full synthesis to complete
         await new Promise<void>((resolve, reject) => {
           synthesizer.speakSsmlAsync(
             ssml,
             (result: { reason: number }) => {
               if (result.reason === SpeechSDK.ResultReason.SynthesizingAudioCompleted) {
-                // Push the final viseme with a reasonable default duration
+                // Finalize last viseme
                 if (prevViseme) {
-                  visemeBuf.visemes.push(prevViseme.viseme);
-                  visemeBuf.vtimes.push(prevViseme.vtime);
-                  visemeBuf.vdurations.push(100);
-                  prevViseme = null;
+                  allVisemes.push(prevViseme.viseme);
+                  allVtimes.push(prevViseme.vtime);
+                  allVdurations.push(100);
                 }
-                // Push the final word with a reasonable default duration
+                // Finalize last word
                 if (prevWord) {
-                  wordBuf.words.push(prevWord.text);
-                  wordBuf.wtimes.push(prevWord.wtime);
-                  wordBuf.wdurations.push(200);
-                  prevWord = null;
+                  allWords.push(prevWord.text);
+                  allWtimes.push(prevWord.wtime);
+                  allWdurations.push(200);
                 }
-                // Flush any remaining visemes + words
-                if (visemeBuf.visemes.length || wordBuf.words.length) {
-                  const SUBTITLE_DELAY_MS = 800;
-                  const finalWt = wordBuf.wtimes.splice(0, wordBuf.wtimes.length);
-                  const finalWtShifted = finalWt.map(t => t + SUBTITLE_DELAY_MS);
-                  head.streamAudio({
-                    audio: new ArrayBuffer(0),
-                    visemes: visemeBuf.visemes.splice(0, visemeBuf.visemes.length),
-                    vtimes: visemeBuf.vtimes.splice(0, visemeBuf.vtimes.length),
-                    vdurations: visemeBuf.vdurations.splice(0, visemeBuf.vdurations.length),
-                    words: wordBuf.words.splice(0, wordBuf.words.length),
-                    wtimes: finalWtShifted,
-                    wdurations: wordBuf.wdurations.splice(0, wordBuf.wdurations.length),
-                  });
-                }
-                head.streamNotifyEnd();
                 resolve();
               } else {
                 reject(new Error(`Speech synthesis failed: reason ${result.reason}`));
@@ -1089,6 +851,99 @@ export default function RagTutor() {
             }
           );
         });
+
+        // ── Phase 2: Play back everything ────────────────────────────
+        // Synthesis complete — reveal text and start streaming to avatar.
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === twinMsgId
+              ? { ...m, text: revealText, emotion: dominantEmotion, status: "speaking" }
+              : m
+          )
+        );
+
+        const hlTimers: ReturnType<typeof setTimeout>[] = [];
+
+        await head.streamStart(
+          { sampleRate: 48000, waitForAudioChunks: true },
+          // ── onAudioStart — worklet reports first audio sample played
+          () => {
+            // Kill any internal speakWithHands that TalkingHead triggered
+            head.stopGesture(0);
+            // Strip pose/head animations from animQueue to prevent body cycling
+            if (head.animQueue) {
+              head.animQueue = head.animQueue.filter(
+                (a: any) => !['pose', 'head'].includes(a.template?.name)
+              );
+            }
+            console.log("[HL] onAudioStart fired, hlWordTimings.length =", hlWordTimings.length,
+              "first 3:", hlWordTimings.slice(0, 3));
+            const playbackStart = performance.now();
+            // Schedule word-level + sentence-level highlights
+            for (const { wordIdx, sentIdx, wtime } of hlWordTimings) {
+              const delay = Math.max(0, wtime);
+              hlTimers.push(setTimeout(() => {
+                setHighlightWordIndex(wordIdx);
+                setHighlightSentenceIndex(sentIdx);
+              }, delay));
+            }
+            // Clear highlights after the last word + its duration
+            const lastTiming = hlWordTimings[hlWordTimings.length - 1];
+            if (lastTiming) {
+              const lastDuration = allWdurations[allWdurations.length - 1] ?? 500;
+              hlTimers.push(setTimeout(() => {
+                setHighlightWordIndex(-1);
+                setHighlightSentenceIndex(-1);
+              }, lastTiming.wtime + lastDuration));
+            }
+            void playbackStart; // used for reference
+          },
+          // ── onAudioEnd
+          () => {
+            hlTimers.forEach(t => clearTimeout(t));
+            hlTimers.length = 0;
+            setSpeaking(false);
+            setHighlightSentenceIndex(-1);
+            setHighlightWordIndex(-1);
+            setActiveSpokenText("");
+            wordToSentenceMapRef.current = [];
+            head.setMood("neutral");
+            // Strip pose/head animations so avatar stays still
+            if (head.animQueue) {
+              head.animQueue = head.animQueue.filter(
+                (a: any) => !['pose', 'head'].includes(a.template?.name)
+              );
+            }
+            setDetectedMood("neutral");
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === twinMsgId ? { ...m, status: "done" } : m
+              )
+            );
+          },
+          null
+        );
+
+        // Feed all buffered audio to TalkingHead in one batch
+        // Merge all audio chunks into a single ArrayBuffer
+        const totalBytes = audioChunks.reduce((sum, c) => sum + c.byteLength, 0);
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of audioChunks) {
+          merged.set(new Uint8Array(chunk), offset);
+          offset += chunk.byteLength;
+        }
+
+        head.streamAudio({
+          audio: merged.buffer,
+          visemes: allVisemes,
+          vtimes: allVtimes,
+          vdurations: allVdurations,
+          words: allWords,
+          wtimes: allWtimes,
+          wdurations: allWdurations,
+        });
+        head.streamNotifyEnd();
       } catch (err) {
         console.error("Speak error:", err);
         setSpeaking(false);
@@ -1137,6 +992,7 @@ export default function RagTutor() {
         }
 
         setHasDocument(true);
+        setUploading(false); // hide "Processing document..." as soon as topics are extracted
         setMessages((prev) =>
           prev.map((m) =>
             m.id === sysId
@@ -1264,12 +1120,6 @@ export default function RagTutor() {
     }
   }, [speakText]);
 
-  // Mood controls
-  const setMoodManual = useCallback((mood: string) => {
-    headRef.current?.setMood(mood);
-    setDetectedMood(mood as Emotion);
-  }, []);
-
   // Helper: parse "[Topic]\n\nBody" format from tutor messages
   const parseTutorText = (text: string) => {
     const topicMatch = text.match(/^\[(.+?)\]\s*\n\n([\s\S]*)$/);
@@ -1281,16 +1131,36 @@ export default function RagTutor() {
   const renderChalkSentences = (text: string, isSpeaking: boolean) => {
     // Split into sentences, preserving trailing punctuation & whitespace
     const sentences = text.match(/[^.!?\n]+[.!?\n]*/g) || [text];
+    let globalWordIdx = 0;
     return sentences.map((sent, sIdx) => {
-      let cls = "chalk-sentence";
-      if (isSpeaking && highlightSentenceIndex >= 0) {
-        if (sIdx === highlightSentenceIndex) cls += " active-sentence";
-        else if (sIdx < highlightSentenceIndex) cls += " spoken-sentence";
-        else cls += " upcoming-sentence";
-      }
+      const sentCls = (() => {
+        if (!isSpeaking || highlightSentenceIndex < 0) return "chalk-sentence";
+        if (sIdx === highlightSentenceIndex) return "chalk-sentence active-sentence";
+        if (sIdx < highlightSentenceIndex) return "chalk-sentence spoken-sentence";
+        return "chalk-sentence upcoming-sentence";
+      })();
+
+      // Split sentence into words for word-level highlighting
+      const parts = sent.split(/(\s+)/); // preserve whitespace
+      const rendered = parts.map((part, pIdx) => {
+        // Whitespace — render as-is
+        if (/^\s+$/.test(part)) return <span key={`ws-${sIdx}-${pIdx}`}>{part}</span>;
+        if (part.length === 0) return null;
+
+        // Only count parts containing a word character (matches Azure wordBoundary filter)
+        const isWord = /\w/.test(part);
+        const wIdx = isWord ? globalWordIdx++ : -1;
+        let wordCls = "chalk-word";
+        if (isWord && isSpeaking && highlightWordIndex >= 0) {
+          if (wIdx === highlightWordIndex) wordCls += " active-word";
+          else if (wIdx < highlightWordIndex) wordCls += " spoken-word";
+        }
+        return <span key={`w-${sIdx}-${pIdx}`} className={wordCls}>{part}</span>;
+      });
+
       return (
-        <span key={sIdx} className={cls}>
-          {sent}
+        <span key={sIdx} className={sentCls}>
+          {rendered}
         </span>
       );
     });
@@ -1317,36 +1187,7 @@ export default function RagTutor() {
           </div>
         )}
 
-        {/* Model selector bar */}
-        {!loading && !error && (
-          <div className="model-bar">
-            {AVATAR_MODELS.map((m) => (
-              <button
-                key={m.id}
-                className={`model-btn ${selectedModel.id === m.id ? "model-active" : ""}`}
-                onClick={() => handleModelChange(m)}
-                disabled={loading}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-        )}
 
-        {/* Mood bar */}
-        {!loading && !error && (
-          <div className="mood-bar">
-            {["neutral", "happy", "angry", "sad", "love", "fear"].map((mood) => (
-              <button
-                key={mood}
-                className={`mood-btn ${detectedMood === mood ? "mood-active" : ""}`}
-                onClick={() => setMoodManual(mood)}
-              >
-                {mood}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* ─── Right: Blackboard panel ─── */}
