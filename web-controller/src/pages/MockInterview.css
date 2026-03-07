@@ -376,6 +376,42 @@
   line-height: 1.75;
 }
 
+/* ── Synthesizing badge ───────────────────────────────────────────────────── */
+.mi-synth-badge {
+  margin-left: auto;
+  font-size: 0.65rem;
+  font-weight: 500;
+  color: #facc15;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  animation: mi-pulse 1.2s ease-in-out infinite;
+}
+
+/* ── Skeleton loading lines ───────────────────────────────────────────────── */
+.mi-skeleton-wrap {
+  margin: 0.75rem 0 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.mi-skeleton-line {
+  height: 14px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #1a1a1a 25%, #252525 50%, #1a1a1a 75%);
+  background-size: 200% 100%;
+  animation: mi-shimmer 1.5s ease-in-out infinite;
+}
+
+.mi-sk-long { width: 90%; }
+.mi-sk-medium { width: 70%; }
+.mi-sk-short { width: 45%; }
+
+@keyframes mi-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 /* ── Answer box ───────────────────────────────────────────────────────────── */
 .mi-answer-box {
   display: block;

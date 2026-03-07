@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 
 from dotenv import load_dotenv
 
@@ -68,8 +69,7 @@ except ModuleNotFoundError:
 app.include_router(interview_router)
 
 # ── Speaking evaluator imports ─────────────────────────────────────────────
-from pydub import AudioSegment
-import speech_recognition as sr
+import imageio_ffmpeg
 
 try:
 	from app.analysis.eye_contact import analyze_eye_contact
@@ -492,19 +492,24 @@ async def speaking_evaluator_upload(
 		with open(audio_path, "wb") as af:
 			shutil.copyfileobj(audio.file, af)
 
-		# Convert webm audio to wav
-		audio_segment = AudioSegment.from_file(audio_path, format="webm")
-		audio_segment.export(wav_path, format="wav")
+		# Convert webm audio to wav using ffmpeg directly (avoids pydub ffprobe issues)
+		ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+		subprocess.run(
+			[ffmpeg_exe, "-y", "-i", audio_path, "-vn", "-acodec", "pcm_s16le",
+			 "-ar", "16000", "-ac", "1", wav_path],
+			check=True, capture_output=True,
+		)
 
-		# Transcription
+		# Transcription via Azure Speech SDK (continuous recognition)
 		transcript = ""
 		try:
-			recognizer = sr.Recognizer()
-			with sr.AudioFile(wav_path) as source:
-				audio_data = recognizer.record(source)
-				transcript = recognizer.recognize_google(audio_data)
+			try:
+				from app.speech_service import speech_to_text_continuous_from_file
+			except ModuleNotFoundError:
+				from speech_service import speech_to_text_continuous_from_file
+			transcript = speech_to_text_continuous_from_file(wav_path)
 		except Exception as e:
-			print(f"Speech recognition warning: {e}")
+			print(f"Azure Speech recognition warning: {e}")
 
 		# Analysis
 		eye_data = analyze_eye_contact(video_path)

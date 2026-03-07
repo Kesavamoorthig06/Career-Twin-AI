@@ -400,33 +400,34 @@
 
 /* ── Sentence-level highlight (synced with speech) ── */
 .chalk-sentence {
-  transition: color 0.35s ease, text-shadow 0.35s ease, background 0.35s ease;
+  transition: color 0.3s ease, text-shadow 0.3s ease, background 0.3s ease;
 }
 
 .chalk-sentence.spoken-sentence {
-  color: rgba(255, 255, 255, 0.92);
+  color: rgba(255, 255, 255, 0.88);
   text-shadow:
-    0 0 4px rgba(255, 255, 255, 0.35),
-    0 0 12px rgba(255, 255, 255, 0.12);
+    0 0 4px rgba(255, 255, 255, 0.3),
+    0 0 12px rgba(255, 255, 255, 0.1);
 }
 
 .chalk-sentence.active-sentence {
   color: rgba(255, 255, 255, 1);
   text-shadow:
-    0 0 6px rgba(255, 255, 255, 0.5),
-    0 0 18px rgba(255, 255, 255, 0.25);
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 3px;
-  padding: 1px 0;
+    0 0 8px rgba(255, 255, 200, 0.5),
+    0 0 20px rgba(255, 255, 200, 0.2);
+  background: rgba(255, 255, 200, 0.07);
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin: 0 -4px;
 }
 
 .chalk-sentence.upcoming-sentence {
-  color: rgba(255, 255, 255, 0.35);
+  color: rgba(255, 255, 255, 0.30);
 }
 
 /* ── Word-level highlight (synced with speech) ── */
 .chalk-word {
-  transition: color 0.15s ease, text-shadow 0.15s ease, background 0.15s ease;
+  transition: color 0.12s ease, text-shadow 0.12s ease, background 0.12s ease;
   border-radius: 2px;
 }
 
@@ -438,13 +439,14 @@
 }
 
 .chalk-word.active-word {
-  color: rgba(255, 255, 200, 1);
+  color: #ffffc8;
   text-shadow:
-    0 0 6px rgba(255, 255, 200, 0.5),
-    0 0 16px rgba(255, 255, 200, 0.25);
-  background: rgba(255, 255, 200, 0.1);
-  padding: 1px 2px;
-  margin: 0 -2px;
+    0 0 8px rgba(255, 255, 200, 0.7),
+    0 0 20px rgba(255, 255, 200, 0.35);
+  background: rgba(255, 255, 200, 0.15);
+  padding: 1px 3px;
+  margin: 0 -3px;
+  border-radius: 3px;
 }
 
 /* ── Chat bubbles (user questions) ── */

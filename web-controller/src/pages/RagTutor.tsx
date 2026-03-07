@@ -420,19 +420,20 @@ export default function RagTutor() {
     wordToSentenceMapRef.current = [];
   }, []);
 
-  // Scroll to keep latest content visible — only scroll DOWN, never jump up
+  // Scroll to keep latest content visible — scroll to bottom for new messages
+  // BUT for new lectures, we scroll to top first (handled in speakText).
   useEffect(() => {
     const container = boardContentRef.current;
     if (!container || messages.length === 0) return;
 
-    // Simply scroll to the bottom so the newest content is visible
-    // requestAnimationFrame ensures DOM has rendered the new message
-    requestAnimationFrame(() => {
-      container.scrollTo({
-        top: container.scrollHeight,
-        behavior: 'smooth',
+    // Only auto-scroll to bottom for user/system messages:
+    // Lecture text scroll is managed by the word highlight auto-scroll.
+    const last = messages[messages.length - 1];
+    if (last.role === 'user' || last.role === 'system') {
+      requestAnimationFrame(() => {
+        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
       });
-    });
+    }
   }, [messages]);
 
   // Auto-scroll to keep the currently-spoken word/sentence visible during speech
@@ -447,7 +448,8 @@ export default function RagTutor() {
 
     const containerRect = container.getBoundingClientRect();
     const elRect = activeEl.getBoundingClientRect();
-    if (elRect.bottom > containerRect.bottom - 20 || elRect.top < containerRect.top + 20) {
+    // Scroll if the active element is near the bottom or above the top
+    if (elRect.bottom > containerRect.bottom - 40 || elRect.top < containerRect.top + 40) {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [highlightWordIndex, highlightSentenceIndex]);
@@ -713,10 +715,9 @@ export default function RagTutor() {
   }, []);
 
   // ─── TTS streaming helper — speaks text through the avatar ─────────────────
-  // displayText: the text to show in the chat bubble (may differ from spoken text,
-  //   e.g. includes "[Topic]\n\n" prefix). If omitted, responseText is used.
-  // Text is revealed in the bubble ONLY when the first audio chunk arrives, so
-  // the user sees text + lip sync begin at the exact same moment.
+  // Segments the text for fast playback start: synthesizes first ~2 sentences,
+  // starts playing immediately, then synthesizes the rest in parallel.
+  // Text is revealed on the board IMMEDIATELY so the user can read along.
   const speakText = useCallback(
     async (responseText: string, twinMsgId: number, displayText?: string) => {
       const head = headRef.current;
@@ -728,175 +729,218 @@ export default function RagTutor() {
         head.streamInterrupt();
       }
 
+      const revealText = displayText ?? responseText;
       const sentences = splitIntoSentences(responseText);
       const dominantEmotion = sentences[0]?.emotion ?? "neutral";
       setDetectedMood(dominantEmotion);
-      setSpeaking(true);
-      setActiveSpokenText(displayText ?? responseText);
       setHighlightSentenceIndex(-1);
       setHighlightWordIndex(-1);
 
+      // ── Reveal text IMMEDIATELY — don't wait for synthesis ──
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === twinMsgId
+            ? { ...m, text: revealText, emotion: dominantEmotion, status: "speaking" }
+            : m
+        )
+      );
+
+      // Scroll board to top so the lecture starts from the beginning
+      requestAnimationFrame(() => {
+        const container = boardContentRef.current;
+        if (container) {
+          // Find the chalk-section element for this message
+          const sections = container.querySelectorAll('.chalk-section');
+          const lastSection = sections[sections.length - 1] as HTMLElement | null;
+          if (lastSection) {
+            lastSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else {
+            container.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }
+      });
+
       // Build word-to-sentence map from the display text body.
-      // We strip the [Topic] prefix since it's not spoken.
       const spokenBody = (() => {
-        const topicMatch = (displayText ?? responseText).match(/^\[.+?\]\s*\n\n([\s\S]*)$/);
-        return topicMatch ? topicMatch[1] : (displayText ?? responseText);
+        const topicMatch = revealText.match(/^\[.+?\]\s*\n\n([\s\S]*)$/);
+        return topicMatch ? topicMatch[1] : revealText;
       })();
       const sentenceTexts = spokenBody.match(/[^.!?\n]+[.!?\n]*/g) || [spokenBody];
       const wordMap: number[] = [];
       sentenceTexts.forEach((sent, sIdx) => {
-        // Only count tokens containing \w to match Azure wordBoundary filter
         const wordsInSent = sent.trim().split(/\s+/).filter(w => /\w/.test(w));
         wordsInSent.forEach(() => wordMap.push(sIdx));
       });
       wordToSentenceMapRef.current = wordMap;
+      setActiveSpokenText(revealText);
 
-      const revealText = displayText ?? responseText;
+      // ── Split sentences into segments for fast start ──
+      // First segment: first 2 sentences (synthesizes fast, plays within ~1-2s)
+      // Remaining segments: groups of 5 sentences each
+      const FIRST_SEG = 2;
+      const SEG_SIZE = 5;
+      const segments: Sentence[][] = [];
+      if (sentences.length <= FIRST_SEG) {
+        segments.push(sentences);
+      } else {
+        segments.push(sentences.slice(0, FIRST_SEG));
+        for (let i = FIRST_SEG; i < sentences.length; i += SEG_SIZE) {
+          segments.push(sentences.slice(i, i + SEG_SIZE));
+        }
+      }
 
-      try {
-        const ssml = buildFullSsml(sentences);
-        const synthesizer = await getSynthesizer();
+      // Shared refs for cross-segment highlight scheduling
+      const hlTimers: ReturnType<typeof setTimeout>[] = [];
+      const playbackStartTime = { value: 0 };
+      const playbackStarted = { value: false };
+      // Highlight timings waiting to be scheduled (before onAudioStart)
+      const pendingHl: { wordIdx: number; sentIdx: number; wtime: number }[] = [];
+      let globalWordCounter = 0;
+      let cumulativeAudioMs = 0;
 
-        // ── Phase 1: Synthesize everything first ─────────────────────
-        // Collect ALL audio, visemes, and word boundaries before playback
-        // so nothing is lost while AudioWorklet initializes.
-        const audioChunks: ArrayBuffer[] = [];
-        const allVisemes: string[] = [];
-        const allVtimes: number[] = [];
-        const allVdurations: number[] = [];
-        const allWords: string[] = [];
-        const allWtimes: number[] = [];
-        const allWdurations: number[] = [];
-        // Word-level highlight schedule: globalWordIndex → wtime (ms)
-        const hlWordTimings: { wordIdx: number; sentIdx: number; wtime: number }[] = [];
-        let prevViseme: { viseme: string; vtime: number } | null = null;
-        let prevWord: { text: string; wtime: number } | null = null;
-        let hlWordCounter = 0;
+      /** Schedule highlight timers relative to playback start */
+      const scheduleHl = (timings: { wordIdx: number; sentIdx: number; wtime: number }[]) => {
+        const now = performance.now();
+        const elapsed = now - playbackStartTime.value;
+        for (const { wordIdx, sentIdx, wtime } of timings) {
+          const delay = Math.max(0, wtime - elapsed);
+          hlTimers.push(setTimeout(() => {
+            setHighlightWordIndex(wordIdx);
+            setHighlightSentenceIndex(sentIdx);
+          }, delay));
+        }
+      };
 
-        synthesizer.visemeReceived = (
-          _s: unknown,
-          e: { visemeId?: number; audioOffset?: number }
-        ) => {
-          if (e.visemeId == null || e.audioOffset == null) return;
-          const vtime = e.audioOffset / 10000; // 100-ns ticks → ms
-          const viseme = VISEME_MAP[e.visemeId] ?? "sil";
-          if (prevViseme) {
-            let vduration = vtime - prevViseme.vtime;
-            if (vduration < 20) vduration = 20;
-            allVisemes.push(prevViseme.viseme);
-            allVtimes.push(prevViseme.vtime);
-            allVdurations.push(vduration);
-          }
-          prevViseme = { viseme, vtime };
-        };
+      /** Synthesize one segment, returns audio data + timing info */
+      const synthesizeSegment = (segSentences: Sentence[], timeOffset: number) => {
+        return new Promise<{
+          audioChunks: ArrayBuffer[];
+          visemes: string[]; vtimes: number[]; vdurations: number[];
+          words: string[]; wtimes: number[]; wdurations: number[];
+          hlTimings: { wordIdx: number; sentIdx: number; wtime: number }[];
+          durationMs: number;
+        }>(async (resolve, reject) => {
+          const synthesizer = await getSynthesizer();
+          const ssml = buildFullSsml(segSentences);
 
-        synthesizer.wordBoundary = (
-          _s: unknown,
-          e: { textOffset?: number; wordLength?: number; audioOffset?: number; text?: string; boundaryType?: number }
-        ) => {
-          try {
-            if (e.audioOffset == null) return;
-            if (e.boundaryType != null && e.boundaryType !== 0) return;
-            const text = e.text ?? "";
-            if (!/\w/.test(text)) return;
-            const wtime = e.audioOffset / 10000; // 100-ns → ms
+          const audioChunks: ArrayBuffer[] = [];
+          const visemes: string[] = []; const vtimes: number[] = []; const vdurations: number[] = [];
+          const words: string[] = []; const wtimes: number[] = []; const wdurations: number[] = [];
+          const hlTimings: { wordIdx: number; sentIdx: number; wtime: number }[] = [];
+          let prevViseme: { viseme: string; vtime: number } | null = null;
+          let prevWord: { text: string; wtime: number } | null = null;
 
-            const sentIdx = wordToSentenceMapRef.current[hlWordCounter] ?? -1;
-            hlWordTimings.push({ wordIdx: hlWordCounter, sentIdx, wtime });
-            hlWordCounter++;
-
-            if (prevWord) {
-              let wduration = wtime - prevWord.wtime;
-              if (wduration < 50) wduration = 50;
-              allWords.push(prevWord.text);
-              allWtimes.push(prevWord.wtime);
-              allWdurations.push(wduration);
+          synthesizer.visemeReceived = (
+            _s: unknown,
+            e: { visemeId?: number; audioOffset?: number }
+          ) => {
+            if (e.visemeId == null || e.audioOffset == null) return;
+            const vtime = e.audioOffset / 10000;
+            const viseme = VISEME_MAP[e.visemeId] ?? "sil";
+            if (prevViseme) {
+              let vduration = vtime - prevViseme.vtime;
+              if (vduration < 20) vduration = 20;
+              visemes.push(prevViseme.viseme);
+              vtimes.push(prevViseme.vtime);
+              vdurations.push(vduration);
             }
-            prevWord = { text, wtime };
-          } catch { /* don't let word tracking break speech */ }
-        };
+            prevViseme = { viseme, vtime };
+          };
 
-        synthesizer.synthesizing = (
-          _s: unknown,
-          e: { result: { audioData: ArrayBuffer } }
-        ) => {
-          audioChunks.push(e.result.audioData);
-        };
+          synthesizer.wordBoundary = (
+            _s: unknown,
+            e: { audioOffset?: number; text?: string; boundaryType?: number }
+          ) => {
+            try {
+              if (e.audioOffset == null) return;
+              if (e.boundaryType != null && e.boundaryType !== 0) return;
+              const text = e.text ?? "";
+              if (!/\w/.test(text)) return;
+              const wtime = e.audioOffset / 10000;
 
-        // Wait for full synthesis to complete
-        await new Promise<void>((resolve, reject) => {
+              const sentIdx = wordToSentenceMapRef.current[globalWordCounter] ?? -1;
+              hlTimings.push({ wordIdx: globalWordCounter, sentIdx, wtime: timeOffset + wtime });
+              globalWordCounter++;
+
+              if (prevWord) {
+                let wduration = wtime - prevWord.wtime;
+                if (wduration < 50) wduration = 50;
+                words.push(prevWord.text);
+                wtimes.push(prevWord.wtime);
+                wdurations.push(wduration);
+              }
+              prevWord = { text, wtime };
+            } catch { /* don't let word tracking break speech */ }
+          };
+
+          synthesizer.synthesizing = (
+            _s: unknown,
+            e: { result: { audioData: ArrayBuffer } }
+          ) => {
+            audioChunks.push(e.result.audioData);
+          };
+
           synthesizer.speakSsmlAsync(
             ssml,
             (result: { reason: number }) => {
               if (result.reason === SpeechSDK.ResultReason.SynthesizingAudioCompleted) {
-                // Finalize last viseme
                 if (prevViseme) {
-                  allVisemes.push(prevViseme.viseme);
-                  allVtimes.push(prevViseme.vtime);
-                  allVdurations.push(100);
+                  visemes.push(prevViseme.viseme);
+                  vtimes.push(prevViseme.vtime);
+                  vdurations.push(100);
                 }
-                // Finalize last word
                 if (prevWord) {
-                  allWords.push(prevWord.text);
-                  allWtimes.push(prevWord.wtime);
-                  allWdurations.push(200);
+                  words.push(prevWord.text);
+                  wtimes.push(prevWord.wtime);
+                  wdurations.push(200);
                 }
-                resolve();
+                const totalBytes = audioChunks.reduce((s, c) => s + c.byteLength, 0);
+                const durationMs = (totalBytes / (48000 * 2)) * 1000;
+                resolve({ audioChunks, visemes, vtimes, vdurations, words, wtimes, wdurations, hlTimings, durationMs });
               } else {
                 reject(new Error(`Speech synthesis failed: reason ${result.reason}`));
               }
             },
-            (error: string) => {
-              reject(new Error(`Speech synthesis error: ${error}`));
-            }
+            (error: string) => reject(new Error(`Speech synthesis error: ${error}`))
           );
         });
+      };
 
-        // ── Phase 2: Play back everything ────────────────────────────
-        // Synthesis complete — reveal text and start streaming to avatar.
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === twinMsgId
-              ? { ...m, text: revealText, emotion: dominantEmotion, status: "speaking" }
-              : m
-          )
-        );
+      /** Merge ArrayBuffer chunks into a single Uint8Array */
+      const mergeChunks = (chunks: ArrayBuffer[]) => {
+        const totalBytes = chunks.reduce((s, c) => s + c.byteLength, 0);
+        const merged = new Uint8Array(totalBytes);
+        let off = 0;
+        for (const chunk of chunks) {
+          merged.set(new Uint8Array(chunk), off);
+          off += chunk.byteLength;
+        }
+        return merged;
+      };
 
-        const hlTimers: ReturnType<typeof setTimeout>[] = [];
+      try {
+        // ── Segment 1: Synthesize first chunk for fast start ──
+        const seg1 = await synthesizeSegment(segments[0], 0);
+        cumulativeAudioMs = seg1.durationMs;
+
+        // Start streaming — audio begins playing
+        setSpeaking(true);
 
         await head.streamStart(
           { sampleRate: 48000, waitForAudioChunks: true },
-          // ── onAudioStart — worklet reports first audio sample played
+          // ── onAudioStart
           () => {
-            // Kill any internal speakWithHands that TalkingHead triggered
             head.stopGesture(0);
-            // Strip pose/head animations from animQueue to prevent body cycling
             if (head.animQueue) {
               head.animQueue = head.animQueue.filter(
                 (a: any) => !['pose', 'head'].includes(a.template?.name)
               );
             }
-            console.log("[HL] onAudioStart fired, hlWordTimings.length =", hlWordTimings.length,
-              "first 3:", hlWordTimings.slice(0, 3));
-            const playbackStart = performance.now();
-            // Schedule word-level + sentence-level highlights
-            for (const { wordIdx, sentIdx, wtime } of hlWordTimings) {
-              const delay = Math.max(0, wtime);
-              hlTimers.push(setTimeout(() => {
-                setHighlightWordIndex(wordIdx);
-                setHighlightSentenceIndex(sentIdx);
-              }, delay));
-            }
-            // Clear highlights after the last word + its duration
-            const lastTiming = hlWordTimings[hlWordTimings.length - 1];
-            if (lastTiming) {
-              const lastDuration = allWdurations[allWdurations.length - 1] ?? 500;
-              hlTimers.push(setTimeout(() => {
-                setHighlightWordIndex(-1);
-                setHighlightSentenceIndex(-1);
-              }, lastTiming.wtime + lastDuration));
-            }
-            void playbackStart; // used for reference
+            playbackStartTime.value = performance.now();
+            playbackStarted.value = true;
+            // Schedule all highlights accumulated so far
+            scheduleHl([...seg1.hlTimings, ...pendingHl]);
+            pendingHl.length = 0;
           },
           // ── onAudioEnd
           () => {
@@ -908,7 +952,6 @@ export default function RagTutor() {
             setActiveSpokenText("");
             wordToSentenceMapRef.current = [];
             head.setMood("neutral");
-            // Strip pose/head animations so avatar stays still
             if (head.animQueue) {
               head.animQueue = head.animQueue.filter(
                 (a: any) => !['pose', 'head'].includes(a.template?.name)
@@ -924,30 +967,39 @@ export default function RagTutor() {
           null
         );
 
-        // Feed all buffered audio to TalkingHead in one batch
-        // Merge all audio chunks into a single ArrayBuffer
-        const totalBytes = audioChunks.reduce((sum, c) => sum + c.byteLength, 0);
-        const merged = new Uint8Array(totalBytes);
-        let offset = 0;
-        for (const chunk of audioChunks) {
-          merged.set(new Uint8Array(chunk), offset);
-          offset += chunk.byteLength;
+        // Feed segment 1 audio
+        const merged1 = mergeChunks(seg1.audioChunks);
+        head.streamAudio({
+          audio: merged1.buffer,
+          visemes: seg1.visemes, vtimes: seg1.vtimes, vdurations: seg1.vdurations,
+          words: seg1.words, wtimes: seg1.wtimes, wdurations: seg1.wdurations,
+        });
+
+        // ── Remaining segments: synthesize + feed while segment 1 plays ──
+        for (let i = 1; i < segments.length; i++) {
+          const segData = await synthesizeSegment(segments[i], cumulativeAudioMs);
+
+          // Schedule highlights for this segment
+          if (playbackStarted.value) {
+            scheduleHl(segData.hlTimings);
+          } else {
+            pendingHl.push(...segData.hlTimings);
+          }
+
+          const mergedSeg = mergeChunks(segData.audioChunks);
+          head.streamAudio({
+            audio: mergedSeg.buffer,
+            visemes: segData.visemes, vtimes: segData.vtimes, vdurations: segData.vdurations,
+            words: segData.words, wtimes: segData.wtimes, wdurations: segData.wdurations,
+          });
+
+          cumulativeAudioMs += segData.durationMs;
         }
 
-        head.streamAudio({
-          audio: merged.buffer,
-          visemes: allVisemes,
-          vtimes: allVtimes,
-          vdurations: allVdurations,
-          words: allWords,
-          wtimes: allWtimes,
-          wdurations: allWdurations,
-        });
         head.streamNotifyEnd();
       } catch (err) {
         console.error("Speak error:", err);
         setSpeaking(false);
-        // On error, still reveal the text so the user can read the answer
         setMessages((prev) =>
           prev.map((m) =>
             m.id === twinMsgId ? { ...m, text: revealText, status: "done" } : m
@@ -992,31 +1044,33 @@ export default function RagTutor() {
         }
 
         setHasDocument(true);
-        setUploading(false); // hide "Processing document..." as soon as topics are extracted
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === sysId
-              ? { ...m, text: `"${file.name}" uploaded — ${data.total_topics} topics extracted. Starting lecture…` }
-              : m
-          )
-        );
+        setUploading(false);
 
-        // Auto-start first lecture
+        // Auto-start first lecture — remove the system upload message
         const lectureRes = await fetch("/lesson/start", { method: "POST" });
         const lectureData = await lectureRes.json();
         if (lectureRes.ok && lectureData.lesson) {
           const twinId = ++msgIdCounter;
           const topicDisplay = `[${lectureData.current_topic}]\n\n${lectureData.lesson}`;
-          setMessages((prev) => [
-            ...prev,
-            {
+          // Replace system upload msg with the twin lecture msg
+          setMessages((prev) =>
+            prev.filter((m) => m.id !== sysId).concat({
               id: twinId,
               role: "twin",
-              text: "Preparing lecture…",
-              status: "thinking",
-            },
-          ]);
+              text: topicDisplay,
+              status: "speaking",
+            })
+          );
           await speakText(lectureData.lesson, twinId, topicDisplay);
+        } else {
+          // No lecture — keep the upload message
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === sysId
+                ? { ...m, text: `"${file.name}" uploaded — ${data.total_topics} topics extracted.` }
+                : m
+            )
+          );
         }
       } catch (err) {
         console.error("Upload error:", err);
@@ -1075,8 +1129,7 @@ export default function RagTutor() {
 
       const answer = data.response || "I couldn't find an answer.";
 
-      // Don't reveal answer text yet — speakText will show it on
-      // the first audio chunk so text + lip sync appear together
+      // speakText reveals text immediately and starts segmented TTS
       await speakText(answer, twinId);
     } catch (err) {
       console.error("Chat error:", err);
@@ -1093,10 +1146,6 @@ export default function RagTutor() {
   // ─── Next lecture topic ────────────────────────────────────────────────────
   const handleNextLecture = useCallback(async () => {
     const twinId = ++msgIdCounter;
-    setMessages((prev) => [
-      ...prev,
-      { id: twinId, role: "twin", text: "Loading next topic…", status: "thinking" },
-    ]);
 
     try {
       prewarmSynthesizer();
@@ -1108,15 +1157,18 @@ export default function RagTutor() {
       const topicLabel = data.current_topic ? `[${data.current_topic}]\n\n` : "";
       const topicDisplay = `${topicLabel}${lesson}`;
 
-      // Don't reveal text yet — speakText shows it on first audio chunk
+      // Show text immediately — speakText will set status to "speaking"
+      setMessages((prev) => [
+        ...prev,
+        { id: twinId, role: "twin", text: topicDisplay, status: "speaking" },
+      ]);
       await speakText(lesson, twinId, topicDisplay);
     } catch (err) {
       console.error("Next lecture error:", err);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === twinId ? { ...m, text: `Error: ${err}`, status: "done" } : m
-        )
-      );
+      setMessages((prev) => [
+        ...prev,
+        { id: twinId, role: "twin", text: `Error: ${err}`, status: "done" },
+      ]);
     }
   }, [speakText]);
 

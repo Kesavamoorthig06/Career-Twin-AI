@@ -164,6 +164,7 @@ export default function MockInterview() {
   const [submitting, setSubmitting] = useState(false);
   const [recording, setRecording] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [synthesizing, setSynthesizing] = useState(false);
 
   const [atsScore, setAtsScore] = useState<number | null>(null);
   const [atsRelevance, setAtsRelevance] = useState("-");
@@ -337,7 +338,7 @@ export default function MockInterview() {
 
       const sentences = splitIntoSentences(text);
       const dominantEmotion = sentences[0]?.emotion ?? "neutral";
-      setSpeaking(true);
+      setSynthesizing(true);
 
       try {
         const ssml = buildFullSsml(sentences);
@@ -434,7 +435,10 @@ export default function MockInterview() {
         // ── Phase 2: Start streaming session & send all data at once ──────────
         await head.streamStart(
           { sampleRate: 48000, mood: dominantEmotion, waitForAudioChunks: true },
-          () => { /* onAudioStart — playback has begun */ },
+          () => {
+            setSynthesizing(false);
+            setSpeaking(true);
+          },
           () => {
             setSpeaking(false);
             head.setMood("neutral");
@@ -477,6 +481,7 @@ export default function MockInterview() {
         };
       } catch (err) {
         console.error("[TTS] speech error:", err);
+        setSynthesizing(false);
         setSpeaking(false);
       }
     },
@@ -546,9 +551,9 @@ export default function MockInterview() {
       setDomain(data.domain);
       setAnswer("");
 
-      // Speak greeting then question (awaiting each avoids race conditions)
-      await speakWithAvatar("Welcome to your mock interview. Let's begin.");
-      await speakWithAvatar(data.current_question);
+      // Speak greeting + question as a single utterance for faster playback
+      const greeting = `Welcome to your mock interview. Let's begin. ${data.current_question}`;
+      await speakWithAvatar(greeting);
     } catch (err: any) {
       alert(err.message || "Failed to start interview.");
     } finally {
@@ -764,15 +769,24 @@ export default function MockInterview() {
                 <div className="mi-section-header">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
                   <span>Interviewer Question</span>
+                  {synthesizing && <span className="mi-synth-badge">Preparing…</span>}
                   {speaking && <span className="mi-speaking-dot" />}
                 </div>
-                <p className="mi-question-text">{question}</p>
+                {synthesizing ? (
+                  <div className="mi-skeleton-wrap">
+                    <div className="mi-skeleton-line mi-sk-long" />
+                    <div className="mi-skeleton-line mi-sk-medium" />
+                    <div className="mi-skeleton-line mi-sk-short" />
+                  </div>
+                ) : (
+                  <p className="mi-question-text">{question}</p>
+                )}
                 <button
                   className="mi-btn mi-btn-secondary mi-btn-sm"
                   onClick={replayLastSpeech}
-                  disabled={speaking}
+                  disabled={speaking || synthesizing}
                 >
-                  {speaking ? "Speaking…" : "Replay"}
+                  {speaking ? "Speaking…" : synthesizing ? "Preparing…" : "Replay"}
                 </button>
               </div>
 
@@ -795,14 +809,14 @@ export default function MockInterview() {
                   <button
                     className={`mi-btn ${recording ? "mi-btn-danger" : "mi-btn-secondary"}`}
                     onClick={handleRecord}
-                    disabled={speaking}
+                    disabled={speaking || synthesizing}
                   >
                     {recording ? "Stop Recording" : "Record Answer"}
                   </button>
                   <button
                     className="mi-btn mi-btn-primary"
                     onClick={handleSubmitAnswer}
-                    disabled={!answer.trim() || submitting || speaking}
+                    disabled={!answer.trim() || submitting || speaking || synthesizing}
                   >
                     {submitting ? "Submitting…" : "Submit Answer"}
                   </button>

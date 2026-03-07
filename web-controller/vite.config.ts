@@ -123,7 +123,10 @@ export default defineConfig({
       '/lesson': 'http://127.0.0.1:8001',
       '/session': 'http://127.0.0.1:8001',
       '/sessions': 'http://127.0.0.1:8001',
-      '/speaking-evaluator': 'http://127.0.0.1:8001',
+      '/speaking-evaluator': {
+        target: 'http://127.0.0.1:8001',
+        timeout: 300000,
+      },
       // Auth backend (port 8001)
       '/api/auth': 'http://127.0.0.1:8001',
       '/api/interview': 'http://127.0.0.1:8001',

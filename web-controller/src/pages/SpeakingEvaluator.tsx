@@ -4,41 +4,29 @@ import "./SpeakingEvaluator.css";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-// ── Feedback helpers ──────────────────────────────────────────────────────────
-function getFeedback(metric: string, value: number) {
-  switch (metric) {
-    case "eyeContact":
-      if (value > 80) return { status: "good" as const, message: "Excellent eye contact! You appear confident and engaged." };
-      if (value > 60) return { status: "average" as const, message: "Good eye contact. Try to maintain it more consistently." };
-      return { status: "poor" as const, message: "Work on improving your eye contact to engage better with your audience." };
-    case "fillerWords":
-      if (value < 3) return { status: "good" as const, message: "Minimal use of filler words. Your speech sounds clear and purposeful." };
-      if (value < 8) return { status: "average" as const, message: "Moderate use of filler words. Try to reduce them for more impact." };
-      return { status: "poor" as const, message: "High use of filler words. Practice speaking with more deliberate pauses instead." };
-    case "wpm":
-      if (value > 130 && value < 170) return { status: "good" as const, message: "Ideal speaking pace that's easy to follow." };
-      if (value > 100 && value < 190) return { status: "average" as const, message: "Your pace is reasonable but could be optimized for better comprehension." };
-      if (value < 100) return { status: "poor" as const, message: "Your speaking pace is a bit slow. Try to be more dynamic." };
-      return { status: "poor" as const, message: "You're speaking too quickly. Slow down for better clarity." };
-    default:
-      return { status: "average" as const, message: "" };
-  }
-}
-
-const STATUS_ICON: Record<string, string> = {
-  good: "\u2714",
-  average: "\u26A0",
-  poor: "\u2716",
-};
+// ── Grade helpers ─────────────────────────────────────────────────────────────
+const GRADE_COLOR: Record<string, string> = { A: "#4ade80", B: "#facc15", C: "#fb923c", D: "#f87171" };
+const GRADE_ICON: Record<string, string> = { A: "\u2714", B: "\u2714", C: "\u26A0", D: "\u2716" };
 
 // ═══════════════════════════════════════════════════════════════════════════════
 type Step = "record" | "analyze" | "report";
+
+interface MetricDetail {
+  grade: string;
+  label: string;
+  tips: string[];
+  [key: string]: any;
+}
 
 interface Report {
   "Eye Contact": string;
   "Filler Words": number;
   WPM: number;
   Transcript: string;
+  overall?: { score: number; summary: string };
+  eye_contact?: MetricDetail & { percent: number };
+  filler_words?: MetricDetail & { count: number; rate_per_min: number; detail: Record<string, number> };
+  speaking_pace?: MetricDetail & { wpm: number; duration_sec: number };
 }
 
 export default function SpeakingEvaluator() {
@@ -61,29 +49,50 @@ export default function SpeakingEvaluator() {
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<Report | null>(null);
 
+  // Accordion open state
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
+
+  const toggleSection = (key: string) =>
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  // ── Stop camera helper ──────────────────────────────────────────────────────
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  }, []);
+
   // ── Initialize camera on mount ──────────────────────────────────────────────
   useEffect(() => {
-    let stream: MediaStream | null = null;
+    let cancelled = false;
 
     (async () => {
       setCameraLoading(true);
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
         streamRef.current = stream;
-        if (videoRef.current) videoRef.current.srcObject = stream;
         setPermissionDenied(false);
       } catch {
-        setPermissionDenied(true);
+        if (!cancelled) setPermissionDenied(true);
       } finally {
-        setCameraLoading(false);
+        if (!cancelled) setCameraLoading(false);
       }
     })();
 
     return () => {
-      if (stream) stream.getTracks().forEach((t) => t.stop());
-      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+      cancelled = true;
+      stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
+
+  // ── Attach stream to video element whenever both exist ──────────────────────
+  useEffect(() => {
+    if (step === "record" && !cameraLoading && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+  }, [step, cameraLoading]);
 
   // ── Recording timer ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -154,7 +163,7 @@ export default function SpeakingEvaluator() {
     try {
       const fd = new FormData();
       fd.append("video", videoBlob, "recording.webm");
-      fd.append("audio", videoBlob, "audio.webm"); // webm contains audio track
+      fd.append("audio", videoBlob, "audio.webm");
 
       const xhr = new XMLHttpRequest();
       const result = await new Promise<Report>((resolve, reject) => {
@@ -174,36 +183,114 @@ export default function SpeakingEvaluator() {
         xhr.send(fd);
       });
 
+      // Stop camera after successful analysis
+      stopCamera();
+
       setReport(result);
+      setOpenSections({ eye: true, filler: true, pace: true });
       setStep("report");
     } catch (err: any) {
       setError(err.message || "Analysis failed. Please try again.");
     } finally {
       setProcessing(false);
     }
-  }, [videoBlob]);
+  }, [videoBlob, stopCamera]);
 
   // ── Reset ───────────────────────────────────────────────────────────────────
-  const resetAll = () => {
-    setStep("record");
+  const resetAll = useCallback(async () => {
     setVideoBlob(null);
     setReport(null);
     setError(null);
     setUploadProgress(0);
-    // Re-attach camera to live view
-    if (streamRef.current && videoRef.current) {
-      videoRef.current.srcObject = streamRef.current;
+    setIsRecording(false);
+    setRecordingTime(0);
+    setOpenSections({});
+
+    stopCamera();
+
+    setCameraLoading(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      streamRef.current = stream;
+      setPermissionDenied(false);
+      setStep("record");
+      requestAnimationFrame(() => {
+        if (videoRef.current) videoRef.current.srcObject = stream;
+        setCameraLoading(false);
+      });
+    } catch {
+      setPermissionDenied(true);
+      setCameraLoading(false);
+      setStep("record");
     }
-  };
+  }, [stopCamera]);
+
+  // ── Download report as text ─────────────────────────────────────────────────
+  const downloadReport = useCallback(() => {
+    if (!report) return;
+    const eye = report.eye_contact;
+    const filler = report.filler_words;
+    const pace = report.speaking_pace;
+    const overall = report.overall;
+
+    const lines: string[] = [
+      "═══════════════════════════════════════════",
+      "        SPEAKING EVALUATOR REPORT          ",
+      "═══════════════════════════════════════════",
+      "",
+    ];
+
+    if (overall) {
+      lines.push(`Overall Score: ${overall.score}/100`, overall.summary, "");
+    }
+
+    lines.push("── Eye Contact ──────────────────────────");
+    if (eye) {
+      lines.push(`  Score: ${eye.percent}%  |  Grade: ${eye.grade} (${eye.label})`);
+      eye.tips.forEach((t) => lines.push(`  • ${t}`));
+    } else {
+      lines.push(`  ${report["Eye Contact"]}`);
+    }
+    lines.push("");
+
+    lines.push("── Filler Words ─────────────────────────");
+    if (filler) {
+      lines.push(`  Count: ${filler.count}  |  Rate: ${filler.rate_per_min}/min  |  Grade: ${filler.grade} (${filler.label})`);
+      if (filler.detail && Object.keys(filler.detail).length > 0) {
+        lines.push(`  Breakdown: ${Object.entries(filler.detail).map(([w, c]) => `"${w}" x${c}`).join(", ")}`);
+      }
+      filler.tips.forEach((t) => lines.push(`  • ${t}`));
+    } else {
+      lines.push(`  ${report["Filler Words"]}`);
+    }
+    lines.push("");
+
+    lines.push("── Speaking Pace ────────────────────────");
+    if (pace) {
+      lines.push(`  WPM: ${pace.wpm}  |  Duration: ${pace.duration_sec}s  |  Grade: ${pace.grade} (${pace.label})`);
+      pace.tips.forEach((t) => lines.push(`  • ${t}`));
+    } else {
+      lines.push(`  ${report.WPM} WPM`);
+    }
+    lines.push("");
+
+    lines.push("── Transcript ──────────────────────────");
+    lines.push(report.Transcript || "(No transcript available)");
+
+    const blob = new Blob([lines.join("\n")], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "speaking-evaluator-report.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [report]);
 
   // ═══════════════════════════════════════════════════════════════════════════
-  const eyeVal = report ? parseFloat(report["Eye Contact"]) : 0;
-  const fillerVal = report ? report["Filler Words"] : 0;
-  const wpmVal = report ? report["WPM"] : 0;
-
-  const eyeFb = getFeedback("eyeContact", eyeVal);
-  const fillerFb = getFeedback("fillerWords", fillerVal);
-  const wpmFb = getFeedback("wpm", wpmVal);
+  const eye = report?.eye_contact;
+  const filler = report?.filler_words;
+  const pace = report?.speaking_pace;
+  const overall = report?.overall;
 
   return (
     <div className="se-page">
@@ -303,12 +390,14 @@ export default function SpeakingEvaluator() {
               </button>
             </div>
 
-            {uploadProgress > 0 && uploadProgress < 100 && (
+            {processing && (
               <div className="se-progress-bar">
                 <div className="se-progress-track">
-                  <div className="se-progress-fill" style={{ width: `${uploadProgress}%` }} />
+                  <div className="se-progress-fill" style={{ width: `${Math.max(uploadProgress, 5)}%` }} />
                 </div>
-                <div className="se-progress-label">{uploadProgress}% uploaded</div>
+                <div className="se-progress-label">
+                  {uploadProgress < 100 ? `${uploadProgress}% uploaded` : "Processing…"}
+                </div>
               </div>
             )}
           </div>
@@ -317,57 +406,152 @@ export default function SpeakingEvaluator() {
         {/* ── STEP 3: Report ─────────────────────────────────────────────── */}
         {step === "report" && report && (
           <div className="se-card">
-            <h2 className="se-report-header">Performance Analysis</h2>
+            {/* Overall score */}
+            {overall && (
+              <div className="se-overall">
+                <div className="se-overall-score">{overall.score}</div>
+                <div className="se-overall-label">/ 100</div>
+                <p className="se-overall-summary">{overall.summary}</p>
+              </div>
+            )}
 
+            {/* Metric summary cards */}
             <div className="se-metrics">
-              <div className={`se-metric-card ${eyeFb.status}`}>
-                <div className="se-metric-title">
-                  Eye Contact <span>{STATUS_ICON[eyeFb.status]}</span>
+              {eye && (
+                <div className="se-metric-card" style={{ borderColor: GRADE_COLOR[eye.grade] }}>
+                  <div className="se-metric-title">
+                    Eye Contact
+                    <span className="se-grade" style={{ color: GRADE_COLOR[eye.grade] }}>{eye.grade}</span>
+                  </div>
+                  <div className="se-metric-value">{eye.percent}%</div>
+                  <div className="se-metric-label" style={{ color: GRADE_COLOR[eye.grade] }}>
+                    {GRADE_ICON[eye.grade]} {eye.label}
+                  </div>
                 </div>
-                <div className="se-metric-value">{eyeVal}%</div>
-                <div className="se-metric-desc">{eyeFb.message}</div>
-              </div>
-
-              <div className={`se-metric-card ${fillerFb.status}`}>
-                <div className="se-metric-title">
-                  Filler Words <span>{STATUS_ICON[fillerFb.status]}</span>
+              )}
+              {filler && (
+                <div className="se-metric-card" style={{ borderColor: GRADE_COLOR[filler.grade] }}>
+                  <div className="se-metric-title">
+                    Filler Words
+                    <span className="se-grade" style={{ color: GRADE_COLOR[filler.grade] }}>{filler.grade}</span>
+                  </div>
+                  <div className="se-metric-value">{filler.count}</div>
+                  <div className="se-metric-label" style={{ color: GRADE_COLOR[filler.grade] }}>
+                    {GRADE_ICON[filler.grade]} {filler.rate_per_min}/min
+                  </div>
                 </div>
-                <div className="se-metric-value">{fillerVal}</div>
-                <div className="se-metric-desc">{fillerFb.message}</div>
-              </div>
-
-              <div className={`se-metric-card ${wpmFb.status}`}>
-                <div className="se-metric-title">
-                  Speaking Rate <span>{STATUS_ICON[wpmFb.status]}</span>
+              )}
+              {pace && (
+                <div className="se-metric-card" style={{ borderColor: GRADE_COLOR[pace.grade] }}>
+                  <div className="se-metric-title">
+                    Speaking Pace
+                    <span className="se-grade" style={{ color: GRADE_COLOR[pace.grade] }}>{pace.grade}</span>
+                  </div>
+                  <div className="se-metric-value">{pace.wpm} <small>WPM</small></div>
+                  <div className="se-metric-label" style={{ color: GRADE_COLOR[pace.grade] }}>
+                    {GRADE_ICON[pace.grade]} {pace.label}
+                  </div>
                 </div>
-                <div className="se-metric-value">{wpmVal} WPM</div>
-                <div className="se-metric-desc">{wpmFb.message}</div>
-              </div>
+              )}
             </div>
 
+            {/* Accordion – Areas of Improvement */}
+            <div className="se-accordions">
+              <h3 className="se-section-title">Areas of Improvement</h3>
+
+              {/* Eye Contact accordion */}
+              {eye && (
+                <div className="se-accordion">
+                  <button
+                    className={`se-accordion-header ${openSections.eye ? "open" : ""}`}
+                    onClick={() => toggleSection("eye")}
+                  >
+                    <span className="se-accordion-icon" style={{ color: GRADE_COLOR[eye.grade] }}>
+                      {GRADE_ICON[eye.grade]}
+                    </span>
+                    <span>Eye Contact — {eye.label}</span>
+                    <span className="se-chevron">{openSections.eye ? "\u25B2" : "\u25BC"}</span>
+                  </button>
+                  {openSections.eye && (
+                    <div className="se-accordion-body">
+                      {eye.tips.map((tip, i) => (
+                        <div key={i} className="se-tip">{tip}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Filler Words accordion */}
+              {filler && (
+                <div className="se-accordion">
+                  <button
+                    className={`se-accordion-header ${openSections.filler ? "open" : ""}`}
+                    onClick={() => toggleSection("filler")}
+                  >
+                    <span className="se-accordion-icon" style={{ color: GRADE_COLOR[filler.grade] }}>
+                      {GRADE_ICON[filler.grade]}
+                    </span>
+                    <span>Filler Words — {filler.label}</span>
+                    <span className="se-chevron">{openSections.filler ? "\u25B2" : "\u25BC"}</span>
+                  </button>
+                  {openSections.filler && (
+                    <div className="se-accordion-body">
+                      {filler.detail && Object.keys(filler.detail).length > 0 && (
+                        <div className="se-filler-detail">
+                          {Object.entries(filler.detail).map(([word, count]) => (
+                            <span key={word} className="se-filler-tag">"{word}" &times;{count}</span>
+                          ))}
+                        </div>
+                      )}
+                      {filler.tips.map((tip, i) => (
+                        <div key={i} className="se-tip">{tip}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Speaking Pace accordion */}
+              {pace && (
+                <div className="se-accordion">
+                  <button
+                    className={`se-accordion-header ${openSections.pace ? "open" : ""}`}
+                    onClick={() => toggleSection("pace")}
+                  >
+                    <span className="se-accordion-icon" style={{ color: GRADE_COLOR[pace.grade] }}>
+                      {GRADE_ICON[pace.grade]}
+                    </span>
+                    <span>Speaking Pace — {pace.label}</span>
+                    <span className="se-chevron">{openSections.pace ? "\u25B2" : "\u25BC"}</span>
+                  </button>
+                  {openSections.pace && (
+                    <div className="se-accordion-body">
+                      <div className="se-pace-meta">
+                        Duration: {pace.duration_sec}s
+                      </div>
+                      {pace.tips.map((tip, i) => (
+                        <div key={i} className="se-tip">{tip}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Transcript */}
             <div className="se-transcript">
               <h3>Speech Transcript</h3>
               <div className="se-transcript-text">
-                {report["Transcript"] || "No transcript available."}
+                {report.Transcript || "No transcript available."}
               </div>
             </div>
 
-            <div className="se-recommendations">
-              <h3>Improvement Recommendations</h3>
-              <div className="se-rec-list">
-                <div className={`se-rec-item ${eyeFb.status}`}>
-                  {STATUS_ICON[eyeFb.status]} {eyeFb.message}
-                </div>
-                <div className={`se-rec-item ${fillerFb.status}`}>
-                  {STATUS_ICON[fillerFb.status]} {fillerFb.message}
-                </div>
-                <div className={`se-rec-item ${wpmFb.status}`}>
-                  {STATUS_ICON[wpmFb.status]} {wpmFb.message}
-                </div>
-              </div>
-            </div>
-
+            {/* Actions */}
             <div className="se-actions">
+              <button className="se-btn se-btn-secondary" onClick={downloadReport}>
+                Download Report
+              </button>
               <button className="se-btn se-btn-primary" onClick={resetAll}>
                 Try Again
               </button>
