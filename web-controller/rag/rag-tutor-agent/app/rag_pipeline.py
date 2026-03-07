@@ -136,16 +136,42 @@ def extract_topics_from_context(context: str, max_topics: int | None = None) -> 
 		else:
 			max_topics = min(15, 5 + word_count // 2000)
 
-	prompt = f"""
-You are creating a lesson plan from study material.
+	# Sample beginning, middle, and end of the document for comprehensive coverage
+	char_budget = 14000
+	total_len = len(context)
+	if total_len <= char_budget:
+		sampled = context
+	else:
+		third = char_budget // 3
+		beginning = context[:third]
+		mid_start = (total_len - third) // 2
+		middle = context[mid_start : mid_start + third]
+		ending = context[-third:]
+		sampled = (
+			beginning
+			+ "\n\n[...middle section...]\n\n"
+			+ middle
+			+ "\n\n[...later section...]\n\n"
+			+ ending
+		)
 
-From the context below, identify the core topics in a logical teaching order.
-Extract between 3 and {max_topics} topics — use fewer if the material is narrow,
-more if it covers many distinct subjects. Only include genuinely distinct topics.
-Output ONLY topic titles, one per line, no numbering.
+	prompt = f"""You are an expert curriculum designer creating a detailed lesson plan from study material.
 
-Context:
-{context[:12000]}
+Analyze the content below and extract specific, well-defined topics that a student needs to learn.
+
+Rules:
+- Each topic must be SPECIFIC and actionable, not vague. 
+  BAD: "Introduction", "Basics", "Advanced Topics", "Key Concepts"
+  GOOD: "Binary Search Algorithm and Time Complexity", "HTTP Request-Response Lifecycle", "Normalization in Relational Databases"
+- Topics should follow a logical teaching progression (foundational first, advanced later).
+- Each topic should be distinct — no overlapping or redundant topics.
+- Extract between 3 and {max_topics} topics based on the material's breadth and depth.
+- If the material covers a single subject deeply, use fewer but more specific subtopics.
+- If the material covers multiple subjects, capture each one specifically.
+- Output ONLY topic titles, one per line, no numbering, no bullets, no extra text.
+
+Study Material:
+{sampled}
 """
 
 	response = _get_tutor_llm().invoke(prompt).content
@@ -164,18 +190,32 @@ Context:
 	return ordered_topics[:max_topics]
 
 
-def teach_topic(context: str, topic: str, topic_index: int, total_topics: int, previous_lesson: str = "") -> str:
+def teach_topic(
+	context: str,
+	topic: str,
+	topic_index: int,
+	total_topics: int,
+	previous_lesson: str = "",
+	topic_chunks: list[str] | None = None,
+) -> str:
+	# Use topic-specific chunks from vector search if available, otherwise fall back to full context
+	if topic_chunks:
+		teaching_context = "\n\n---\n\n".join(topic_chunks)
+	else:
+		teaching_context = context
+
 	previous_clause = ""
 	if previous_lesson:
-		# Give a short summary of what was already covered so the LLM avoids repeating it
 		snippet = previous_lesson[:600]
 		previous_clause = (
 			f" The previous lesson already covered the following (DO NOT repeat this content, "
 			f"build on it instead): \"{snippet}\""
 		)
 	question = (
-		f"Teach topic {topic_index + 1} of {total_topics}: {topic}. "
-		f"Teach as a personal tutor: adapt for a beginner, connect with previous topic if relevant, "
+		f"Teach topic {topic_index + 1} of {total_topics}: \"{topic}\". "
+		f"Focus deeply on this specific topic using the provided reference material. "
+		f"Teach as a personal tutor: start with why this topic matters, explain core concepts clearly "
+		f"for a beginner, use a concrete real-world example, connect with the previous topic if relevant, "
 		f"and finish with one practice question.{previous_clause}"
 	)
-	return generate_answer(context, question)
+	return generate_answer(teaching_context, question)

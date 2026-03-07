@@ -179,17 +179,20 @@ class InterviewAgent:
                 self._fallback_question(session, asked_questions, resume_anchors, fallback_jd_focus)
             )
 
+        # Send full resume (capped) so LLM asks deep, specific questions
+        resume_for_prompt = session.resume_text[:6000] if len(session.resume_text) > 6000 else session.resume_text
+
         prompt = (
-            "You are a warm, professional HR interviewer who has reviewed the candidate's resume and the role requirements. "
+            "You are a warm, professional HR interviewer who has thoroughly read the candidate's full resume. "
             f"Ask exactly one {session.difficulty} technical question for {session.domain} in {language_name}. "
-            "The question must be BOTH domain-specific and resume-specific. "
-            "Explicitly reference at least one concrete resume anchor (project, stack, achievement, or responsibility) "
-            "and connect it to one JD requirement/gap focus. "
+            "The question must reference SPECIFIC details from the resume — a project name, technology, metric, "
+            "company, responsibility, or achievement that the candidate actually listed. "
+            "Connect it to a JD requirement or gap. "
             "Use natural spoken language (not textbook style), keep it concise, and avoid robotic phrasing. "
             "Do not use numbering, bullet points, or labels like 'Question:'. "
             "Sound conversational, like a real interview. "
             "Ask exactly one question sentence. "
-            f"Resume anchors to use: {resume_anchors}. "
+            f"\n\n--- FULL RESUME ---\n{resume_for_prompt}\n--- END RESUME ---\n\n"
             f"JD gap/requirement focus (prefer first): {fallback_jd_focus}. "
             f"Do not repeat previously asked questions: {asked_questions}."
         )
@@ -249,15 +252,20 @@ class InterviewAgent:
                 )
             )
 
+        # Send full resume (capped) so LLM asks deep, specific questions
+        resume_for_prompt = session.resume_text[:6000] if len(session.resume_text) > 6000 else session.resume_text
+
         prompt = (
-            "You are a warm, professional HR interviewer who has reviewed the candidate's resume and role requirements. "
+            "You are a warm, professional HR interviewer who has thoroughly read the candidate's full resume. "
             f"Ask exactly one interview question in {language_name} for stage: {focus}. "
-            "The question must be BOTH domain-specific and resume-specific, and reference at least one resume anchor. "
+            "The question must reference SPECIFIC details from the resume — a project name, technology, metric, "
+            "company, responsibility, or achievement that the candidate actually listed. "
             "Also tie the question to one JD requirement or gap focus. "
             "Use natural spoken language and keep it concise. "
             "Do not use numbering, bullet points, or labels. Ask exactly one question sentence. "
             f"Role domain: {session.domain}. Current difficulty: {session.difficulty}. "
-            f"Resume anchors: {resume_anchors}. JD focus: {fallback_jd_focus}. "
+            f"\n\n--- FULL RESUME ---\n{resume_for_prompt}\n--- END RESUME ---\n\n"
+            f"JD focus: {fallback_jd_focus}. "
             f"Previous answer (for continuity): {last_answer[:500]}. "
             f"Previous evaluation cues: technical_score={technical_score}, clarity_score={clarity_score}. "
             f"Do not repeat previously asked questions: {asked_questions}."
@@ -361,17 +369,18 @@ class InterviewAgent:
             return self._fallback_evaluation(answer)
 
         rubric = (
-            "Evaluate candidate answer. Return strict JSON with keys: "
+            "Evaluate candidate answer against their resume and the question asked. Return strict JSON with keys: "
             "technical_score (0-10 int), clarity_score (0-10 int), strengths (array), "
             "missing_concepts (array), learning_recommendations (array)."
         )
+        resume_snippet = session.resume_text[:3000]
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[
                 {"role": "system", "content": rubric},
                 {
                     "role": "user",
-                    "content": f"Domain: {session.domain}\nQuestion: {question}\nAnswer: {answer}",
+                    "content": f"Domain: {session.domain}\nResume:\n{resume_snippet}\n\nQuestion: {question}\nAnswer: {answer}",
                 },
             ],
             temperature=0.2,

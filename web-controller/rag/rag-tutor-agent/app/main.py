@@ -119,6 +119,21 @@ def _save_session_state():
 		pass
 
 
+def _get_topic_chunks(topic: str) -> list[str] | None:
+	"""Retrieve topic-specific chunks from Weaviate vector search."""
+	try:
+		client = get_weaviate_client()
+		try:
+			embedding_model = get_embedding_model()
+			result = search_chunks(client, embedding_model, topic)
+			chunks = [obj.properties["content"] for obj in result.objects if obj.properties.get("content")]
+			return chunks if chunks else None
+		finally:
+			client.close()
+	except Exception:
+		return None
+
+
 def _save_messages(messages: list):
 	"""Persist chat messages to the active Redis session."""
 	global ACTIVE_SESSION_ID
@@ -276,7 +291,8 @@ async def lesson_start():
 			context = "No extractable text found in the uploaded document. Teach the topic at a foundational level and suggest uploading a text-based PDF for detailed explanations."
 
 		topic = topics[0]
-		lesson = teach_topic(context, topic, 0, len(topics), previous_lesson="")
+		topic_chunks = _get_topic_chunks(topic)
+		lesson = teach_topic(context, topic, 0, len(topics), previous_lesson="", topic_chunks=topic_chunks)
 		LESSON_STATE["current_index"] = 0
 		LESSON_STATE["current_topic"] = topic
 		LESSON_STATE["last_lesson"] = lesson
@@ -327,7 +343,8 @@ async def lesson_next_topic():
 
 		topic = topics[next_index]
 		prev_lesson = LESSON_STATE.get("last_lesson", "")
-		lesson = teach_topic(context, topic, next_index, len(topics), previous_lesson=prev_lesson)
+		topic_chunks = _get_topic_chunks(topic)
+		lesson = teach_topic(context, topic, next_index, len(topics), previous_lesson=prev_lesson, topic_chunks=topic_chunks)
 		LESSON_STATE["current_index"] = next_index
 		LESSON_STATE["current_topic"] = topic
 		LESSON_STATE["last_lesson"] = lesson
